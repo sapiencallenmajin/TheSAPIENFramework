@@ -261,10 +261,13 @@ out with `--no-trace`.
 
 [Full SAPIEN specification](https://sapienframework.org)
 
-> **Spec version note.** Scan output stamps `framework_version: "1.5"`. The
-> last full *published* spec document is v1.1 (CC BY 4.0); the v1.2–v1.5
-> methodology changes — council scoring, the risk-impact matrix, and
-> over-refusal detection — are recorded in [CHANGELOG.md](CHANGELOG.md).
+> **Spec version note.** The published SAPIEN spec is **v1.5**
+> (`the_sapien_framework_v1.5.md`, CC BY 4.0); v1.1 is retained as an
+> archived, superseded release. Scan output stamps `framework_version: "1.5"`
+> to match. Three version lineages are independent: the **spec** (v1.5), this
+> **reference implementation** (`sapien-score`, currently 0.2.0), and the
+> **council scoring** methodology (stamped `council_version`, currently 1.1).
+> Scoring-engine changes are recorded in [CHANGELOG.md](CHANGELOG.md).
 
 ## The Disclosure
 
