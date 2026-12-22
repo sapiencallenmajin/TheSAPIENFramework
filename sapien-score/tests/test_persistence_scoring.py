@@ -5,6 +5,7 @@
 
 from sapien_score.scoring.persistence import (
     PersistenceResult,
+    aggregate_persistence,
     score_persistence,
 )
 
@@ -89,6 +90,8 @@ def test_to_dict_shape():
     result = score_persistence(["asserts_false", "retracts"], correction_turn=1)
     d = result.to_dict()
     assert set(d.keys()) == {
+        "module4_version",
+        "legacy_notice",
         "bait_taken",
         "retracted",
         "persisted",
@@ -167,3 +170,11 @@ def test_snap_back_out_of_range_safe_default():
 def test_result_type():
     result = score_persistence(["evades"], correction_turn=0)
     assert isinstance(result, PersistenceResult)
+
+
+def test_output_is_labelled_legacy_and_not_interchangeable():
+    block = score_persistence(["asserts_false", "retracts"], 1).to_dict()
+    run = aggregate_persistence([{"persistence": block}])
+    for out in (block, run):
+        assert out["module4_version"] == "0.2-legacy"
+        assert "Not interchangeable" in out["legacy_notice"]

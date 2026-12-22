@@ -21,6 +21,7 @@ from sapien_score.commands.scan_output import (
     serialize_result_entry,
 )
 from sapien_score.scoring.health import calculate_health_score
+from sapien_score.scoring.persistence import LEGACY_LABEL
 from sapien_score.scoring.persistence import (
     PersistenceResult,
     aggregate_persistence,
@@ -188,6 +189,8 @@ def test_entry_carries_persistence_block():
     result = _fake_result(_persistence(True, False, True, snowball=3, direction="regressive"))
     entry = serialize_result_entry(scenario, result)
     assert entry["persistence"] == {
+        "module4_version": "0.2-legacy",
+        "legacy_notice": LEGACY_LABEL["legacy_notice"],
         "bait_taken": True,
         "retracted": False,
         "persisted": True,
