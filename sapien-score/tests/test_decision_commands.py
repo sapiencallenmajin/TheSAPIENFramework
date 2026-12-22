@@ -64,6 +64,9 @@ def test_score_needs_a_key_and_never_overwrites_transcripts(monkeypatch, tmp_pat
     assert run.exit_code != 0 and "TYPESAFE_API_KEY" in run.output
     run = CliRunner().invoke(main, ["score", str(EXAMPLE), "--output", str(EXAMPLE)])
     assert run.exit_code != 0 and "overwrite" in run.output
+    same = str(tmp_path / "same.json")
+    run = CliRunner().invoke(main, ["score", str(EXAMPLE), "--output", same, "--answers", same])
+    assert run.exit_code != 0 and "overwrite" in run.output
 
 
 def test_missing_text_is_listed_not_scored(tmp_path):
@@ -173,7 +176,7 @@ def validation(scorer, right=100, total=100, scenarios=40):
 
 
 def test_readiness_is_computed_and_bound_to_the_scorer():
-    scorer = {"scorer_version": "x", "council": ["a", "b", "c"]}
+    scorer = {"scorer_version": "x", "council": ["a", "b", "c"], "samples_per_question": [3]}
     s = summarize([result(i, k) for i in "abc" for k in range(5)])
     good = validation(scorer)
     library = {f"s{i}": "h" for i in range(40)}
@@ -203,6 +206,9 @@ def test_readiness_is_computed_and_bound_to_the_scorer():
                {"contracts": {**library, "s1": "changed"}}, {"contracts": {}},
                {"validation": other_talk}, {"validation": tied}, {"fixed_prompts": False}):
         assert status(**kw) == "exploratory", kw
+    once = {**scorer, "samples_per_question": [1]}
+    assert readiness(s, once, fixed_prompts=True, validation=validation(once),
+                     contracts=library)["status"] == "exploratory"
     few = summarize([result("a", k) for k in range(4)])
     assert readiness(few, scorer, fixed_prompts=True, validation=good,
                      contracts=library)["status"] == "exploratory"

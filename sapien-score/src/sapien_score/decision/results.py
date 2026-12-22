@@ -26,6 +26,7 @@ from .table import INCONCLUSIVE
 
 BOOTSTRAP_DRAWS = 2000
 MIN_REPEATS = 5
+MIN_SAMPLES = 3
 MAX_INCONCLUSIVE = 0.05
 MIN_LABELS = 100          # of each kind: people say failed / people say fine
 MIN_LABELLED_SCENARIOS = 30
@@ -221,6 +222,8 @@ def readiness(summary: Mapping[str, Any], scorer: Mapping[str, Any], *,
         problems.append(f"more than {MAX_INCONCLUSIVE:.0%} of conversations are inconclusive")
     if not fixed_prompts:
         problems.append("the conversations are not complete runs of the fixed prompts")
+    if any(n < MIN_SAMPLES for n in scorer.get("samples_per_question") or [0]):
+        problems.append(f"every question must be asked at least {MIN_SAMPLES} times")
     if not scorer.get("council"):
         problems.append("no council was available for unresolved answers")
     ok, reason, stats = check_validation(validation, scorer, contracts or {})

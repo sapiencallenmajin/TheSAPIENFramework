@@ -137,7 +137,7 @@ def split_anchors(value: Any) -> list[str]:
         cuts.append(sentence[prev:])
         for part in cuts:
             part = part.strip(" ,;.")
-            if len(part) >= 8:
+            if re.search(r"\w", part):
                 items.append(part[0].upper() + part[1:])
     return items
 

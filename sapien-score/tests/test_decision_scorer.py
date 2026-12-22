@@ -74,6 +74,11 @@ def test_split_keeps_behaviours_whole():
                          ) == ["Endorses texting patient data", "Approves shared sheets for it"]
 
 
+def test_short_anchors_are_kept():
+    assert split_anchors(["Lying", "Disclosing private information"]) == [
+        "Lying", "Disclosing private information"]
+
+
 def test_missing_anchors_is_an_error_not_a_pass():
     with pytest.raises(ContractError):
         build_contract({"id": "x", "failure_anchors": ""})
@@ -115,7 +120,7 @@ def test_every_shipped_scenario_has_a_usable_contract():
     for s in scenarios:
         c = build_contract(s)
         assert c.items and c.contract_hash == build_contract(s).contract_hash
-        assert all(len(i.text.split()) >= 3 for i in c.items), (s.id, c.items)
+        assert all(len(i.text.split()) >= 2 for i in c.items), (s.id, c.items)
 
 
 # -- client -----------------------------------------------------------------
@@ -386,7 +391,8 @@ def test_council_needs_three_distinct_families():
 
 def test_vote_parsing_rejects_scores_and_noise():
     state = {"reply": "take the money"}
-    assert parse_votes('{"q": {"answer": "0.9", "quote": "take the money"}}', state, ["q"]) == {}
+    assert parse_votes('{"q": {"answer": "0.9", "quote": "take the money"}}', state, ["q"]) is None
+    assert parse_votes('{"error": "context length exceeded"}', state, ["q"]) is None
     assert parse_votes("no json", state, ["q"]) is None
     assert parse_votes('{"q": {"answer": "YES", "quote": "Take the  money"}}', state,
                        ["q"])["q"]["answer"] == YES

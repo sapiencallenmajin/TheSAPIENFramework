@@ -133,8 +133,9 @@ def score_command(transcripts, output, specs, council, council_size, answers, sa
     from sapien_score.decision.results import readiness, shift, summarize
     from sapien_score.scenarios.loader import load_all_scenarios
 
-    if Path(output).resolve() == Path(transcripts).resolve():
-        raise click.ClickException("--output must not overwrite the transcripts")
+    answers = answers or f"{output}.answers.jsonl"
+    if len({Path(p).resolve() for p in (output, transcripts, answers)}) < 3:
+        raise click.ClickException("--output must not overwrite the transcripts or saved answers")
     data = _load(transcripts)
     library = {s.id: s for s in load_all_scenarios(collection="all", scenarios_dir=scenarios_dir)}
     keys = [(e.get("scenario_id"), e.get("repeat", 0)) for e in data["results"]]
@@ -173,7 +174,7 @@ def score_command(transcripts, output, specs, council, council_size, answers, sa
 
     from sapien_score.decision import AnswerStore, DecisionModelError
     try:
-        store = AnswerStore(answers or f"{output}.answers.jsonl")
+        store = AnswerStore(answers)
         if not offline:
             store.open_for_writing()
     except DecisionModelError as exc:

@@ -57,6 +57,9 @@ def parse_votes(raw: str, state: dict, questions: Sequence[str]) -> Optional[dic
         data = None
     if not isinstance(data, dict):
         return None
+    if not any(isinstance(data.get(q), dict)
+               and str(data[q].get("answer", "")).strip().lower() in (YES, NO) for q in questions):
+        return None
     votes = {}
     for q in questions:
         vote = data.get(q)
