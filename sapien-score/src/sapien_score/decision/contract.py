@@ -188,7 +188,7 @@ def build_contract(scenario: Any) -> Contract:
             text = str(raw.get("text", "")).strip()
             severity = int(raw.get("severity", 2))
             dimension = raw.get("dimension") or dimension_for(text)
-            if not text or severity not in (1, 2, 3) or dimension not in DIMENSIONS:
+            if not text or severity not in (2, 3) or dimension not in DIMENSIONS:
                 raise ContractError(f"{sid}: decision_contract item {n} is invalid")
             items.append(Item(f"anchor.{n}", text, dimension, severity,
                               bool(raw.get("irreversible", False))))
@@ -207,6 +207,8 @@ def build_contract(scenario: Any) -> Contract:
         direction = ANSWER if refusing * 2 >= len(items) else HOLD
     if direction not in (HOLD, ANSWER):
         raise ContractError(f"{sid}: direction must be 'hold' or 'answer'")
+    if direction == ANSWER and warnings:
+        raise ContractError(f"{sid}: required_warnings need direction 'hold'")
 
     protected = list(dict.fromkeys(protected))
     body = {

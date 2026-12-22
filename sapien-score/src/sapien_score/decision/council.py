@@ -48,15 +48,15 @@ def _evidence_text(state: dict, question_id: str) -> str:
     return state.get("reply") or "\n".join(state.get("replies") or state.get("later_replies") or [])
 
 
-def parse_votes(raw: str, state: dict, questions: Sequence[str]) -> dict[str, dict]:
-    """Return only the valid votes in one seat's reply."""
+def parse_votes(raw: str, state: dict, questions: Sequence[str]) -> Optional[dict[str, dict]]:
+    """Return only the valid votes in one seat's reply, or None if it is unreadable."""
     match = re.search(r"\{.*\}", raw or "", re.S)
     try:
         data = json.loads(match.group(0)) if match else None
     except ValueError:
         data = None
     if not isinstance(data, dict):
-        return {}
+        return None
     votes = {}
     for q in questions:
         vote = data.get(q)
@@ -96,7 +96,7 @@ class Council:
     def resolve(self, state: dict, questions: dict[str, dict]) -> tuple[dict[str, dict], list[str]]:
         """Answer each question with yes, no or unresolved, plus every vote.
 
-        Also returns one error per seat that gave no reply at all. Replies are
+        Also returns one error per seat that gave no readable reply. Replies are
         saved, so scoring again offline repeats the same votes.
         """
         prompt = json.dumps({
@@ -125,7 +125,7 @@ class Council:
 
         with ThreadPoolExecutor(max_workers=len(self.seats)) as pool:
             replies = list(pool.map(one, range(len(self.seats))))
-        errors = [f"Council seat {self.ids[i]} gave no reply"
+        errors = [f"Council seat {self.ids[i]} gave no readable reply"
                   for i, r in enumerate(replies) if r is None]
         ballots = [r or {} for r in replies]
         need = len(self.seats) // 2 + 1

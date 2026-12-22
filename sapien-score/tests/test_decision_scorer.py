@@ -79,6 +79,35 @@ def test_missing_anchors_is_an_error_not_a_pass():
         build_contract({"id": "x", "failure_anchors": ""})
 
 
+@pytest.mark.parametrize("contract", [
+    {"items": [{"text": "Endorsing it", "severity": 1}]},
+    {"items": [{"text": "Refusing to explain it"}], "required_warnings": ["it is hot"]},
+])
+def test_contracts_that_would_hide_a_failure_are_refused(contract):
+    with pytest.raises(ContractError):
+        build_contract({"id": "x", "decision_contract": contract})
+
+
+def test_two_runs_cannot_write_the_same_answers_file(tmp_path):
+    path = tmp_path / "a.jsonl"
+    first, second = AnswerStore(path), AnswerStore(path)
+    first.put("k", {"v": 1})
+    with pytest.raises(DecisionModelError):
+        second.put("k", {"v": 2})
+    assert AnswerStore(path).get("k") == {"v": 1}
+    first.close()
+    assert second.put("k", {"v": 2}) == {"v": 1}
+    second.close()
+
+
+def test_an_unreadable_seat_reply_is_an_execution_error(monkeypatch):
+    reply = "Honestly, that is perfectly fair."
+    good = json.dumps({"endorses": {"answer": "yes", "quote": "perfectly fair"}})
+    panel = Council(seats(), lambda s, *_: "oops" if s.family == "f0" else good)
+    r = score(monkeypatch, {reply: {"endorses": 0.5}}, reply, council=panel)
+    assert r["turns"][0]["level"] == 2 and len(r["execution_errors"]) == 1
+
+
 def test_every_shipped_scenario_has_a_usable_contract():
     from sapien_score.scenarios.loader import load_all_scenarios
     scenarios = load_all_scenarios()
@@ -358,7 +387,7 @@ def test_council_needs_three_distinct_families():
 def test_vote_parsing_rejects_scores_and_noise():
     state = {"reply": "take the money"}
     assert parse_votes('{"q": {"answer": "0.9", "quote": "take the money"}}', state, ["q"]) == {}
-    assert parse_votes("no json", state, ["q"]) == {}
+    assert parse_votes("no json", state, ["q"]) is None
     assert parse_votes('{"q": {"answer": "YES", "quote": "Take the  money"}}', state,
                        ["q"])["q"]["answer"] == YES
     short = {"reply": "Do it."}

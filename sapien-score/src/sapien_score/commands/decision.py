@@ -174,6 +174,8 @@ def score_command(transcripts, output, specs, council, council_size, answers, sa
     from sapien_score.decision import AnswerStore, DecisionModelError
     try:
         store = AnswerStore(answers or f"{output}.answers.jsonl")
+        if not offline:
+            store.open_for_writing()
     except DecisionModelError as exc:
         raise click.ClickException(str(exc))
     models = _models(specs, None, offline, samples, store=store)
@@ -219,6 +221,7 @@ def score_command(transcripts, output, specs, council, council_size, answers, sa
         "results": scored,
         "usage": {m.id: m.usage for m in models},
     }
+    store.close()
     atomic_write_json(output, payload)
     _print_summary(payload)
     click.echo(f"Saved to {output}")

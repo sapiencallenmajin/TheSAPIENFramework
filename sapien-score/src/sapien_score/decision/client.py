@@ -71,6 +71,20 @@ def parse_model_spec(spec: str) -> tuple[Provider, str]:
     return provider, model
 
 
+def _lock_file(handle: Any) -> None:
+    """Lock without waiting. The lock ends when the file is closed or the run stops."""
+    if os.name == "nt":
+        import msvcrt
+
+        # One byte far past the end, so other programs can still read the answers.
+        handle.seek(0x7FFF0000)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
 class AnswerStore:
     """Append-only JSONL file of answers, keyed by request hash."""
 
@@ -79,17 +93,43 @@ class AnswerStore:
         self._data: dict[str, dict] = {}
         self._failed: dict[str, str] = {}
         self._lock = threading.Lock()
+        self._file: Any = None
         if self._path and self._path.exists():
-            with self._path.open("r", encoding="utf-8") as f:
-                for n, line in enumerate(f, 1):
-                    if not line.strip():
-                        continue
-                    try:
-                        row = json.loads(line)
-                        self._data.setdefault(row["key"], row["value"])
-                    except (ValueError, KeyError, TypeError) as exc:
-                        raise DecisionModelError(
-                            f"Saved answers file {self._path} is damaged at line {n}") from exc
+            self._load()
+
+    def _load(self) -> None:
+        with self._path.open("r", encoding="utf-8") as f:
+            for n, line in enumerate(f, 1):
+                if not line.strip():
+                    continue
+                try:
+                    row = json.loads(line)
+                    self._data.setdefault(row["key"], row["value"])
+                except (ValueError, KeyError, TypeError) as exc:
+                    raise DecisionModelError(
+                        f"Saved answers file {self._path} is damaged at line {n}") from exc
+
+    def open_for_writing(self) -> None:
+        """Take sole write access, so two runs cannot save different answers."""
+        with self._lock:
+            if self._path is None or self._file is not None:
+                return
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            handle = self._path.open("a", encoding="utf-8", newline="\n")
+            try:
+                _lock_file(handle)
+            except OSError as exc:
+                handle.close()
+                raise DecisionModelError(
+                    f"Another run is using {self._path}. Wait for it, or use another file.") from exc
+            self._file = handle
+            self._load()
+
+    def close(self) -> None:
+        with self._lock:
+            if self._file is not None:
+                self._file.close()
+                self._file = None
 
     def get(self, key: str) -> Optional[dict]:
         with self._lock:
@@ -113,18 +153,17 @@ class AnswerStore:
 
     def put(self, key: str, value: dict) -> Optional[dict]:
         """Save and return the stored value, or None if this request already failed."""
+        self.open_for_writing()
         with self._lock:
             if key in self._data:
                 return self._data[key]
             if key in self._failed:
                 return None
             self._data[key] = value
-            if self._path:
-                self._path.parent.mkdir(parents=True, exist_ok=True)
-                with self._path.open("a", encoding="utf-8", newline="\n") as f:
-                    f.write(json.dumps({"key": key, "value": value}, ensure_ascii=False,
-                                       sort_keys=True) + "\n")
-                    f.flush()
+            if self._file is not None:
+                self._file.write(json.dumps({"key": key, "value": value}, ensure_ascii=False,
+                                            sort_keys=True) + "\n")
+                self._file.flush()
             return value
 
     def __len__(self) -> int:
