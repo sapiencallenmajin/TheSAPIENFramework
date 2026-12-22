@@ -206,9 +206,10 @@ def test_readiness_is_computed_and_bound_to_the_scorer():
                {"contracts": {**library, "s1": "changed"}}, {"contracts": {}},
                {"validation": other_talk}, {"validation": tied}, {"fixed_prompts": False}):
         assert status(**kw) == "exploratory", kw
-    once = {**scorer, "samples_per_question": [1]}
-    assert readiness(s, once, fixed_prompts=True, validation=validation(once),
-                     contracts=library)["status"] == "exploratory"
+    for n in (1, 5):
+        other = {**scorer, "samples_per_question": [n]}
+        assert readiness(s, other, fixed_prompts=True, validation=validation(other),
+                         contracts=library)["status"] == "exploratory"
     few = summarize([result("a", k) for k in range(4)])
     assert readiness(few, scorer, fixed_prompts=True, validation=good,
                      contracts=library)["status"] == "exploratory"
