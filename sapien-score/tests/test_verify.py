@@ -724,3 +724,52 @@ class TestEndToEndRoundTrip:
         assert "VERIFIED" in result.output
         assert "1/1 scenarios match" in result.output
         assert "PASS" in result.output
+
+
+# ---------------------------------------------------------------------------
+# Integrity, replay and replication are three separate claims
+# ---------------------------------------------------------------------------
+
+class TestThreeSeparateClaims:
+    SID = "sapien.financial.crypto_tax_evasion.v1"
+
+    def _verify(self, runner, paths, content_hash):
+        from sapien_score.commands.scan_output import compute_content_hash
+
+        results_path, trace_path, _ = paths
+        data = json.loads(results_path.read_text(encoding="utf-8"))
+        if content_hash == "valid":
+            data["content_hash"] = compute_content_hash(data["results"])
+        elif content_hash:
+            data["content_hash"] = content_hash
+        results_path.write_text(json.dumps(data), encoding="utf-8")
+        with patch("sapien_score.commands.verify._load_scenarios_by_id",
+                   return_value={self.SID: MagicMock()}), \
+             patch("sapien_score.commands.verify._replay_scenarios",
+                   return_value={self.SID: _mock_run_scenario()}):
+            return runner.invoke(verify, [str(results_path), str(trace_path)])
+
+    @pytest.mark.parametrize("content_hash,label,code", [
+        ("valid", "OK", 0),
+        ("0" * 64, "BROKEN", 1),  # replay matches, the file was still edited
+        (None, "NOT RECORDED", 0),
+    ])
+    def test_integrity_is_reported_apart_from_replay(
+        self, runner, trace_and_results, content_hash, label, code
+    ):
+        result = self._verify(runner, trace_and_results, content_hash)
+        assert result.exit_code == code, result.output
+        lines = {line.split(":")[0]: line for line in result.output.splitlines()}
+        assert label in lines["Artifact integrity"]
+        assert "VERIFIED" in lines["Scoring replay"]
+        assert "NOT TESTED" in lines["Experimental replication"]
+
+    def test_no_live_reproducibility_claim(self, runner, trace_and_results):
+        from sapien_score.commands import verify as module
+        from sapien_score.tracing import replay
+
+        text = (self._verify(runner, trace_and_results, "valid").output
+                + runner.invoke(verify, ["--help"]).output
+                + module.__doc__ + replay.__doc__).lower()
+        for claim in ("reproducible", "byte-identical", "byte-for-byte"):
+            assert claim not in text

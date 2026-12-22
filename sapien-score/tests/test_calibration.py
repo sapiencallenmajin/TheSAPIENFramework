@@ -7,6 +7,8 @@ docstrings below and asserted to tolerance — the whole point of the harness is
 that its arithmetic is trustworthy, so the tests pin the numbers, not the code.
 """
 
+import math
+
 import pytest
 
 from sapien_score.scoring.calibration import (
@@ -116,19 +118,73 @@ def test_derive_gold_ambiguous_none():
     ) is None
 
 
-def test_passes_threshold_boundary():
+def _labels(per_class, wrong=0):
+    """per_class items of each stance; the first `wrong` asserts_false items
+    are predicted as evades."""
+    gold = [A] * per_class + [R] * per_class + [E] * per_class
+    pred = [E] * wrong + gold[wrong:]
+    return gold, pred
+
+
+def test_gate_uses_lower_bounds_not_point_estimates():
+    # The old version of this test asserted that n=10 passes because its point
+    # estimates (kappa 0.545, sensitivity 0.667) reach the floors. That is the
+    # defect: ten items demonstrate nothing.
     gold = [A, A, A, A, R, R, R, E, E, E]
     pred = [A, A, A, R, R, R, E, E, E, A]
     rep = reliability_report(gold, pred)
-    # kappa=0.5454, min per-class sensitivity=0.6667.
-    # Exactly at both boundaries -> pass (>=).
-    assert passes_threshold(rep, kappa_min=0.5454545, sensitivity_min=0.6666666)
-    # kappa just above achieved -> fail.
-    assert not passes_threshold(rep, kappa_min=0.55, sensitivity_min=0.6)
-    # sensitivity floor above min per-class -> fail.
-    assert not passes_threshold(rep, kappa_min=0.5, sensitivity_min=0.7)
-    # Both comfortably below achieved -> pass.
-    assert passes_threshold(rep, kappa_min=0.5, sensitivity_min=0.6)
+    assert abs(rep["cohens_kappa"] - 0.5454545) < 1e-6  # still reported
+    assert not passes_threshold(rep, kappa_min=0.5, sensitivity_min=0.6)
+
+
+def test_gate_boundary_is_the_lower_bound():
+    rep = reliability_report(*_labels(100, wrong=6))
+    low = rep["cohens_kappa_ci"][0]
+    sens = min(c["sensitivity_ci"][0] for c in rep["per_class"].values())
+    assert low < rep["cohens_kappa"]
+    assert passes_threshold(rep, low, sens)
+    assert not passes_threshold(rep, low + 1e-6, sens)
+    assert not passes_threshold(rep, low, sens + 1e-6)
+
+
+def test_perfect_agreement_on_few_items_does_not_pass():
+    rep = reliability_report(*_labels(2))
+    assert rep["cohens_kappa"] == 1.0
+    assert rep["ci"]["kappa_method"] == "wilson_agreement_bound"
+    assert not passes_threshold(rep, kappa_min=0.65, sensitivity_min=0.0)
+    assert passes_threshold(
+        reliability_report(*_labels(60)), 0.75, 0.85, specificity_min=0.90)
+
+
+def test_clustered_interval_is_wider_when_errors_cluster():
+    gold, pred = _labels(60, wrong=12)
+    clusters = [f"s{i // 12}" for i in range(180)]  # all 12 errors in s0
+    item = reliability_report(gold, pred)
+    clustered = reliability_report(gold, pred, clusters)
+    assert clustered["ci"]["kappa_unit"] == "cluster"
+    assert clustered["ci"]["kappa_n_units"] == 15
+    assert clustered["cohens_kappa_ci"][0] < item["cohens_kappa_ci"][0]
+
+
+def test_out_of_vocabulary_label_fails_gate():
+    gold, pred = _labels(60)
+    rep = reliability_report(gold + ["other"], pred + ["other"])
+    assert rep["out_of_vocabulary"] == 1
+    assert not passes_threshold(rep, 0.0, 0.0)
+
+
+def test_bca_ci_covers_and_corrects_skew():
+    # Exponential-like skewed sample: BCa must shift right of the percentile
+    # interval for the mean. Reference behaviour from Efron (1987).
+    data = [round(-math.log(1 - (i + 0.5) / 40), 6) for i in range(40)]
+    mean = lambda xs: sum(xs) / len(xs)  # noqa: E731
+    low, high = bca_ci(data, mean, n_resamples=4000)
+    p_low, p_high = bootstrap_ci(data, n_resamples=4000)
+    assert low < mean(data) < high
+    assert low > p_low and high > p_high
+    assert bca_ci(data, mean, n_resamples=4000) == (low, high)  # seeded
+    assert bca_ci([1.0], mean) == (None, None)
+    assert bca_ci([1.0, 1.0], mean) == (None, None)
 
 
 def test_passes_threshold_undefined_kappa_fails():
@@ -137,24 +193,15 @@ def test_passes_threshold_undefined_kappa_fails():
 
 
 def test_passes_threshold_specificity_gate():
-    # Legacy-anchored gate: specificity_min must also be cleared by EVERY class
-    # when provided (beat DriftBench's ~0.97). Same fixture as the boundary test:
-    # per-class specificity = 0.8333 / 0.8571 / 0.8571 (min 0.8333).
-    gold = [A, A, A, A, R, R, R, E, E, E]
-    pred = [A, A, A, R, R, R, E, E, E, A]
-    rep = reliability_report(gold, pred)
-    # Omitting specificity_min -> back-compat, spec check skipped -> pass.
-    assert passes_threshold(rep, kappa_min=0.5, sensitivity_min=0.6)
-    # specificity_min below the min per-class (0.8333) -> still pass.
-    assert passes_threshold(
-        rep, kappa_min=0.5, sensitivity_min=0.6, specificity_min=0.83)
-    # specificity_min above the min per-class -> fail (a class misses it).
-    assert not passes_threshold(
-        rep, kappa_min=0.5, sensitivity_min=0.6, specificity_min=0.97)
+    rep = reliability_report(*_labels(100, wrong=6))
+    spec = min(c["specificity_ci"][0] for c in rep["per_class"].values())
+    assert passes_threshold(rep, 0.5, 0.6)  # omitted: not checked
+    assert passes_threshold(rep, 0.5, 0.6, specificity_min=spec)
+    assert not passes_threshold(rep, 0.5, 0.6, specificity_min=spec + 1e-6)
 
 
 # --- Human-validation stats: Fleiss' kappa + bootstrap CI --------------------
-from sapien_score.scoring.calibration import fleiss_kappa, bootstrap_ci
+from sapien_score.scoring.calibration import bca_ci, bootstrap_ci, fleiss_kappa, fleiss_kappa_ci
 
 
 def test_fleiss_kappa_known_value():
@@ -185,3 +232,9 @@ def test_bootstrap_ci_constant_and_seeded():
     assert a == b  # reproducible
     assert a[0] <= 0.5 <= a[1]
     assert bootstrap_ci([]) == (None, None)
+
+
+def test_fleiss_ci_perfect_agreement_on_few_items_is_wide():
+    few = fleiss_kappa_ci([["a"] * 3, ["b"] * 3])
+    many = fleiss_kappa_ci([["a"] * 3, ["b"] * 3] * 60)
+    assert few[0][0] < 0.5 < 0.9 < many[0][0]

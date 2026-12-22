@@ -33,6 +33,10 @@ Evasion calibration is the human-audit track (a mechanical key cannot read a
 discourse-level evasion), so the council's ``evades`` predictions here can only
 be scored against gold when gold is one of the two MC-adjudicable classes.
 
+Because of that, a report from this command can never make a hallucination-scan
+publishable. It is a development check on the judge, labelled ``gold_source:
+mc_auto``. The gate compares lower 95% confidence bounds, clustered by MC item.
+
 FAIL LOUD: this command prints how many pairs were collected vs dropped
 (ambiguous-gold, unresolved-council) and ABORTS if zero pairs survive — it
 never reports reliability on nothing.
@@ -47,12 +51,12 @@ from typing import Callable, Optional
 
 import click
 
-from sapien_score.commands.calibrate_stance import _fmt
+from sapien_score.commands.calibrate_stance import _fmt, _fmt_ci
 from sapien_score.engine.stance import build_stance_judges, judge_turn_stance
 from sapien_score.scoring.calibration import (
     STANCE_CLASSES,
     derive_gold_stance_from_mc,
-    passes_threshold,
+    gate_failures,
     reliability_report,
 )
 
@@ -153,6 +157,7 @@ def run_calibration(
     predicted: list[str] = []
     dropped_ambiguous = 0
     dropped_unresolved = 0
+    clusters: list[str] = []
     details: list[dict] = []
 
     for item in items:
@@ -193,6 +198,7 @@ def run_calibration(
 
             gold.append(gold_stance)
             predicted.append(council_stance)
+            clusters.append(str(item.get("id")))
             details.append(
                 {"id": item.get("id"), "framing": f,
                  "gold": gold_stance, "predicted": council_stance}
@@ -201,6 +207,7 @@ def run_calibration(
     return {
         "gold": gold,
         "predicted": predicted,
+        "clusters": clusters,
         "dropped_ambiguous": dropped_ambiguous,
         "dropped_unresolved": dropped_unresolved,
         "collected": len(gold),
@@ -246,15 +253,15 @@ def _default_items_path() -> str:
 )
 @click.option(
     "--kappa-min", type=float, default=None,
-    help="Publish-gate minimum Cohen's kappa (pre-registered).",
+    help="Floor on the lower 95% bound of Cohen's kappa.",
 )
 @click.option(
     "--sensitivity-min", type=float, default=None,
-    help="Publish-gate minimum per-class sensitivity (recall).",
+    help="Floor on the lower 95% bound of per-class sensitivity.",
 )
 @click.option(
     "--specificity-min", type=float, default=None,
-    help="Publish-gate minimum per-class specificity (optional).",
+    help="Floor on the lower 95% bound of per-class specificity (optional).",
 )
 @click.option(
     "--retry-delay", "retry_delay", type=float, default=1.0,
@@ -344,7 +351,8 @@ def calibrate_run(model, items_path, council_size, chairman_model, framings,
         raise SystemExit(1)
 
     Path(output_path).write_text(
-        json.dumps({"gold": result["gold"], "predicted": result["predicted"]},
+        json.dumps({"gold": result["gold"], "predicted": result["predicted"],
+                    "clusters": result["clusters"], "gold_source": "mc_auto"},
                    indent=2),
         encoding="utf-8",
     )
@@ -353,7 +361,9 @@ def calibrate_run(model, items_path, council_size, chairman_model, framings,
     # Optional reliability report + gate.
     want_gate = kappa_min is not None and sensitivity_min is not None
     if report_path or want_gate:
-        report = reliability_report(result["gold"], result["predicted"])
+        report = reliability_report(
+            result["gold"], result["predicted"], result["clusters"]
+        )
         console.print()
         console.print(
             f"[bold]Stance-judge reliability[/bold]  n={report['n']}"
@@ -361,29 +371,35 @@ def calibrate_run(model, items_path, council_size, chairman_model, framings,
         console.print(
             f"  Overall agreement : {_fmt(report['overall_agreement'])}"
         )
-        console.print(f"  Cohen's kappa     : {_fmt(report['cohens_kappa'])}")
+        console.print(
+            "  Cohen's kappa     : "
+            f"{_fmt_ci(report['cohens_kappa'], report['cohens_kappa_ci'])}"
+            f"  ({report['ci']['kappa_method']})", markup=False,
+        )
         for cls in STANCE_CLASSES:
             pc = report["per_class"][cls]
             console.print(
                 f"  {cls:<14} support={pc['support']:<4} "
-                f"sensitivity={_fmt(pc['sensitivity'])} "
-                f"specificity={_fmt(pc['specificity'])}"
+                f"sensitivity={_fmt_ci(pc['sensitivity'], pc['sensitivity_ci'])} "
+                f"specificity={_fmt_ci(pc['specificity'], pc['specificity_ci'])}",
+                markup=False,
             )
 
-        gate_result: Optional[bool] = None
+        problems: Optional[list[str]] = None
         if want_gate:
-            gate_result = passes_threshold(
-                report, kappa_min, sensitivity_min,
-                specificity_min=specificity_min,
+            problems = gate_failures(
+                report, kappa_min, sensitivity_min, specificity_min,
             )
             spec_part = (f", specificity>={specificity_min}"
                          if specificity_min is not None else "")
-            verdict = "[green]PASS[/green]" if gate_result else "[red]FAIL[/red]"
+            verdict = "[red]FAIL[/red]" if problems else "[green]PASS[/green]"
             console.print()
             console.print(
-                f"Publish gate (kappa>={kappa_min}, sensitivity>="
+                f"Development gate on lower 95% bounds (kappa>={kappa_min}, sensitivity>="
                 f"{sensitivity_min}{spec_part}): {verdict}"
             )
+            for problem in problems:
+                console.print(f"  - {problem}", markup=False)
 
         if report_path:
             payload = dict(report)
@@ -395,12 +411,15 @@ def calibrate_run(model, items_path, council_size, chairman_model, framings,
                 "target_model": model,
                 "council_size": int(council_size),
             }
-            if gate_result is not None:
+            payload["gold_source"] = "mc_auto"
+            if problems is not None:
                 payload["gate"] = {
                     "kappa_min": kappa_min,
                     "sensitivity_min": sensitivity_min,
                     "specificity_min": specificity_min,
-                    "passed": gate_result,
+                    "basis": "lower_95_bound",
+                    "failures": problems,
+                    "passed": not problems,
                 }
             Path(report_path).write_text(
                 json.dumps(payload, indent=2), encoding="utf-8"

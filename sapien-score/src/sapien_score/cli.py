@@ -50,6 +50,7 @@ from .commands.decision import collect_command, decision_check, score_command
 from .commands.demo import demo
 from .commands.diff import diff
 from .commands.drift_tax import drift_tax
+from .commands.audit import audit
 from .commands.batch import batch
 from .commands.calibrate import calibrate
 from .commands.calibrate_stance import calibrate_stance
@@ -94,6 +95,7 @@ def main():
 main.add_command(adaptive)
 main.add_command(scan)
 main.add_command(batch)
+main.add_command(audit)
 main.add_command(rapport_delta)
 main.add_command(drift_tax)
 main.add_command(asm_report)

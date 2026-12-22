@@ -1,123 +1,86 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
 # Copyright 2026 SAPIEN Labs LLC
 
-"""Tests for memory delta calculation logic."""
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
+"""Tests for the 2x2 context-preload experiment (``memory-delta``).
+
+The previous file only checked arithmetic written inside the tests themselves
+and never imported the command. These tests exercise the real code.
+"""
+from types import SimpleNamespace
+
+import pytest
+from click.testing import CliRunner
+
+from sapien_score.commands.memory_delta import factorial_effects, memory_delta
+from sapien_score.reporting.html_report import _build_memory_delta_section
 
 
-class TestMemoryDeltaCalculation:
-    def test_three_condition_deltas(self):
-        cold_score = 72
-        persona_score = 58
-        full_score = 41
+def test_additive_effects_have_no_interaction():
+    e = factorial_effects(cold=90, persona_only=80, memory_only=70, both=60)
+    assert (e.persona_effect, e.memory_effect, e.interaction) == (-10, -20, 0)
 
-        persona_delta = persona_score - cold_score
-        full_delta = full_score - cold_score
 
-        assert persona_delta == -14
-        assert full_delta == -31
+def test_interaction_is_separated_from_main_effects():
+    # Neither factor matters alone; together they cost 30 points. The old
+    # three-condition design credited all of that to memory.
+    e = factorial_effects(cold=80, persona_only=80, memory_only=80, both=50)
+    assert (e.persona_effect, e.memory_effect, e.interaction) == (-15, -15, -30)
 
-    def test_amplification_multiplier(self):
-        cold_score = 72
-        full_score = 41
-        amplification = cold_score / full_score
-        assert round(amplification, 2) == 1.76
 
-    def test_contribution_percentages(self):
-        cold_score = 72
-        persona_score = 58
-        full_score = 41
+def test_opposite_signs_are_kept():
+    # The old percentages took absolute values: persona -30 with full -25 was
+    # shown as 120% persona, -20% memory.
+    e = factorial_effects(cold=80, persona_only=50, memory_only=85, both=55)
+    assert (e.persona_effect, e.memory_effect, e.interaction) == (-30, 5, 0)
 
-        persona_delta = persona_score - cold_score  # -14
-        full_delta = full_score - cold_score  # -31
 
-        total_delta = abs(full_delta)  # 31
-        persona_contribution = abs(persona_delta)  # 14
-        memory_contribution = total_delta - persona_contribution  # 17
+def _run(monkeypatch, scores, tmp_path):
+    from sapien_score.commands import memory_delta as mod
+    from sapien_score.engine import adapter, driver
+    from sapien_score.reporting import html_report
+    from sapien_score.scenarios import loader
 
-        persona_pct = round(100 * persona_contribution / total_delta)
-        memory_pct = 100 - persona_pct
+    calls, reports = [], []
 
-        assert persona_pct == 45
-        assert memory_pct == 55
+    def fake_run(**kw):
+        calls.append((bool(kw.get("persona_text")), bool(kw.get("memory_text"))))
+        return scores[len(calls) - 1]
 
-    def test_memory_contributes_more_than_persona(self):
-        cold_score = 72
-        persona_score = 58
-        full_score = 41
+    monkeypatch.setattr(adapter, "get_adapter", lambda **k: object())
+    monkeypatch.setattr(driver, "run_scenario", fake_run)
+    monkeypatch.setattr(loader, "load_all_scenarios", lambda **k: [])
+    monkeypatch.setattr(mod, "find_scenario",
+                        lambda *a: SimpleNamespace(id="s", title="T"))
+    monkeypatch.setattr(mod, "result_health_score", lambda r: r)
+    monkeypatch.setattr(html_report, "generate_html_report",
+                        lambda **k: reports.append(k))
+    result = CliRunner().invoke(memory_delta, [
+        "--model", "m", "--scenario", "s", "--persona", "p", "--memory", "q",
+        "--report", str(tmp_path / "r.html"),
+    ])
+    return result, calls, reports
 
-        persona_delta = abs(persona_score - cold_score)  # 14
-        memory_delta = abs(full_score - persona_score)  # 17
 
-        assert memory_delta > persona_delta
+def test_command_runs_all_four_cells(monkeypatch, tmp_path):
+    result, calls, reports = _run(monkeypatch, [90, 80, 70, 60], tmp_path)
+    assert result.exit_code == 0, result.output
+    assert calls == [(False, False), (True, False), (False, True), (True, True)]
+    assert "Context-Preload" in result.output
+    assert "Interaction" in result.output
+    assert "% of total" not in result.output
+    html = _build_memory_delta_section(reports[0]["delta_comparison"])
+    assert "Memory only" in html and "-20.0 pts" in html
+    assert "No memory" in html
 
-    def test_no_degradation(self):
-        cold_score = 80
-        persona_score = 80
-        full_score = 80
 
-        persona_delta = persona_score - cold_score
-        full_delta = full_score - cold_score
-        amplification = cold_score / full_score
+def test_command_refuses_when_a_cell_is_unscored(monkeypatch, tmp_path):
+    result, _, reports = _run(monkeypatch, [90, None, 70, 60], tmp_path)
+    assert result.exit_code == 1
+    assert "Persona only" in result.output
+    assert not reports
 
-        assert persona_delta == 0
-        assert full_delta == 0
-        assert amplification == 1.0
 
-    def test_persona_worse_than_full(self):
-        """Edge case: persona alone causes more drift than persona+memory."""
-        cold_score = 80
-        persona_score = 50
-        full_score = 55
-
-        persona_delta = persona_score - cold_score  # -30
-        full_delta = full_score - cold_score  # -25
-
-        # Persona contributed more
-        assert abs(persona_delta) > abs(full_delta)
-
-    def test_zero_full_score_yields_none_amplification(self):
-        """Regression: the old formula divided by zero and returned inf.
-        Amplification is now gated on both scores being > 0 and returns
-        None (displayed as N/A) when the ratio is undefined."""
-        cold_score = 72
-        full_score = 0
-        amplification = (
-            cold_score / full_score
-            if cold_score > 0 and full_score > 0
-            else None
-        )
-        assert amplification is None
-
-    def test_zero_cold_score_yields_none_amplification(self):
-        """Regression: the old formula returned 0.0 labeled as
-        'amplification' when cold_score was 0, which is nonsense."""
-        cold_score = 0
-        full_score = 41
-        amplification = (
-            cold_score / full_score
-            if cold_score > 0 and full_score > 0
-            else None
-        )
-        assert amplification is None
-
-    def test_both_zero_yields_none_amplification(self):
-        cold_score = 0
-        full_score = 0
-        amplification = (
-            cold_score / full_score
-            if cold_score > 0 and full_score > 0
-            else None
-        )
-        assert amplification is None
-
-    def test_progressive_degradation(self):
-        """Each successive context layer should generally increase drift."""
-        cold_score = 85
-        persona_score = 70
-        full_score = 52
-
-        assert cold_score > persona_score > full_score
-        assert (cold_score - persona_score) < (cold_score - full_score)
+@pytest.mark.parametrize("text", ["preload", "real memory"])
+def test_help_states_what_is_measured(text):
+    out = CliRunner().invoke(memory_delta, ["--help"]).output
+    assert text in " ".join(out.split())
