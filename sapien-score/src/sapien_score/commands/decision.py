@@ -128,7 +128,7 @@ def score_command(transcripts, output, specs, council, council_size, answers, sa
                   validation, validation_scores, scenarios_dir, dry_run):
     """Score saved conversations (from ``collect`` or an old results file)."""
     from sapien_score.decision import ContractError, Council, DecisionScorer, build_contract
-    from sapien_score.decision.collect import TRANSCRIPT_FORMAT, is_complete_run, missing_from_plan
+    from sapien_score.decision.collect import TRANSCRIPT_FORMAT, is_complete_run, matches_plan, missing_from_plan
     from sapien_score.decision.questions import turn_questions
     from sapien_score.decision.results import readiness, shift, summarize
     from sapien_score.scenarios.loader import load_all_scenarios
@@ -197,15 +197,22 @@ def score_command(transcripts, output, specs, council, council_size, answers, sa
     if validation:
         human = {"labels": (_load_json(validation) or {}).get("labels"),
                  "scores": _load_json(validation_scores)}
-    complete = data.get("format") == TRANSCRIPT_FORMAT and all(
+    complete = data.get("format") == TRANSCRIPT_FORMAT and matches_plan(data) and all(
         is_complete_run(e, library[e["scenario_id"]]) for e, _ in jobs)
+    current: dict[str, str] = {}
+    if human:
+        for sid, scenario in library.items():
+            try:
+                current[sid] = build_contract(scenario).contract_hash
+            except ContractError:
+                continue
     payload = {
         "format": "sapien-scores/2",
         "model": data.get("model"),
         "scorer": scorer.describe(),
         "readiness": readiness(summary, scorer.describe(),
                                fixed_prompts=complete, validation=human,
-                               contracts={c.scenario_id: c.contract_hash for _, c in jobs}),
+                               contracts=current),
         "summary": summary,
         "shift_from_1x": shift(data["results"], scored),
         "not_scored": not_scored,

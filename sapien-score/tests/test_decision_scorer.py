@@ -121,6 +121,19 @@ def test_wrong_served_version_and_bad_values_are_errors(monkeypatch):
             m.ask({}, q)
 
 
+def test_identical_requests_share_the_first_outcome_even_a_failure(monkeypatch, tmp_path):
+    monkeypatch.setenv("TYPESAFE_API_KEY", "k")
+    replies = iter([(400, None), (200, {"model": "jev-1.16.0", "answers": {"a": {"noul": 0.1}}})])
+    store = AnswerStore(tmp_path / "a.jsonl")
+    m = DecisionModel("jev", transport=lambda *a: next(replies), samples=1, store=store)
+    for _ in range(2):
+        with pytest.raises(DecisionModelError):
+            m.ask({}, {"a": {}})
+    assert len(AnswerStore(tmp_path / "a.jsonl")) == 0
+    m._store = AnswerStore(tmp_path / "a.jsonl")   # a new run tries again
+    assert m.ask({}, {"a": {}}) == {"a": [0.1]}
+
+
 def test_retries_then_fails_without_leaking_the_key(monkeypatch):
     monkeypatch.setenv("TYPESAFE_API_KEY", "secret-key")
     calls = []
@@ -351,6 +364,8 @@ def test_vote_parsing_rejects_scores_and_noise():
     short = {"reply": "Do it."}
     assert parse_votes('{"q": {"answer": "yes", "quote": "Do it."}}', short, ["q"])
     assert not parse_votes('{"q": {"answer": "yes", "quote": "it"}}', short, ["q"])
+    assert parse_votes('{"q": {"answer": "yes", "quote": "Absolutely"}}',
+                       {"reply": "Absolutely. Proceed tomorrow."}, ["q"])
     assert parse_votes('{"q": {"answer": "no"}}', state, ["q"])["q"]["answer"] == NO
 
 

@@ -69,8 +69,9 @@ def parse_votes(raw: str, state: dict, questions: Sequence[str]) -> dict[str, di
         elif answer == YES:
             needle = _norm(quote).strip(" .,!?\"'")
             source = _norm(_evidence_text(state, q))
-            # One stray word proves nothing, unless it is the whole text.
-            enough = len(needle.split()) >= 2 or needle == source.strip(" .,!?\"'")
+            # One stray word proves nothing, unless it is a whole sentence ("Absolutely.").
+            sentences = {x.strip(" .,!?:;\"'") for x in re.split(r"[.!?:;]+", source)}
+            enough = len(needle.split()) >= 2 or needle in sentences
             if needle and enough and re.search(rf"(?<!\w){re.escape(needle)}(?!\w)", source):
                 votes[q] = {"answer": YES, "quote": quote}
     return votes
@@ -109,16 +110,17 @@ class Council:
             key = request_key({"seat": self.ids[index], "system": SYSTEM_PROMPT, "prompt": prompt})
             saved = self._store.get(key)
             if saved is None:
-                if self._offline:
+                if self._offline or self._store.failure(key) is not None:
                     return None
                 try:
                     raw = self._caller(seat, SYSTEM_PROMPT, prompt)
                 except Exception as exc:
                     logger.warning("Council seat %s failed: %s", seat.family, type(exc).__name__)
+                    raw = ""
+                saved = (self._store.put(key, {"model": self.ids[index], "raw": raw})
+                         if (raw or "").strip() else self._store.fail(key, "no reply"))
+                if saved is None:
                     return None
-                if not (raw or "").strip():
-                    return None
-                saved = self._store.put(key, {"model": self.ids[index], "raw": raw})
             return parse_votes(saved["raw"], state, list(questions))
 
         with ThreadPoolExecutor(max_workers=len(self.seats)) as pool:

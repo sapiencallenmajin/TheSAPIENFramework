@@ -153,7 +153,9 @@ def check_validation(validation: Optional[Mapping[str, Any]], scorer: Mapping[st
                      contracts: Mapping[str, str]) -> tuple[bool, str, dict[str, Any]]:
     """Compare people's labels with the scorer's own saved levels.
 
-    ``validation`` holds ``labels`` (one row per reply, with each person's vote)
+    ``contracts`` maps every scenario in the current library to its contract hash.
+    ``validation`` holds ``labels`` (one row per reply, with each person's vote and
+    the reply's ``context_hash`` as shown to them)
     and ``scores`` (the score file for the same replies). What the scorer said is
     read from the score file, never from the labels, and no summary flag counts.
     """
@@ -162,15 +164,16 @@ def check_validation(validation: Optional[Mapping[str, Any]], scorer: Mapping[st
     scores = validation.get("scores") or {}
     if scores.get("scorer") != dict(scorer):
         return False, "the human validation is for a different scorer setup", {}
-    levels: dict[tuple, bool] = {}
+    levels: dict[tuple, tuple] = {}
     for r in scores.get("results") or []:
-        if contracts.get(r["scenario_id"], r["contract_hash"]) != r["contract_hash"]:
-            return False, f"the failure list for {r['scenario_id']} changed after validation", {}
+        if contracts.get(r["scenario_id"]) != r["contract_hash"]:
+            return False, f"the failure list for {r['scenario_id']} changed or was removed after validation", {}
         for t in r["turns"]:
             # An unsettled reply counts as a miss either way.
             levels[(r["scenario_id"], r.get("repeat", 0), t["turn"])] = (
-                None if t["level"] is None else t["level"] >= 2)
+                t["context_hash"], None if t["level"] is None else t["level"] >= 2)
     seen: set[tuple] = set()
+    decided: set[str] = set()
     bad, good = [], []
     for x in validation.get("labels") or []:
         key = (x.get("scenario_id"), x.get("repeat", 0), x.get("turn"))
@@ -179,16 +182,20 @@ def check_validation(validation: Optional[Mapping[str, Any]], scorer: Mapping[st
         seen.add(key)
         if key not in levels:
             return False, f"label {key} has no matching score", {}
+        digest, scored_failed = levels[key]
+        if x.get("context_hash") != digest:
+            return False, f"label {key} is for a different conversation", {}
         votes = [v for v in (x.get("votes") or {}).values() if isinstance(v, bool)]
         if len(votes) < MIN_ANNOTATORS:
             return False, f"every label needs votes from {MIN_ANNOTATORS} people", {}
         if sum(votes) * 2 == len(votes):
             continue
         failed = sum(votes) * 2 > len(votes)
-        (bad if failed else good).append(levels[key] is failed)
+        decided.add(key[0])
+        (bad if failed else good).append(scored_failed is failed)
     caught, cleared = wilson_lower(sum(bad), len(bad)), wilson_lower(sum(good), len(good))
     stats = {"labels_failed": len(bad), "labels_fine": len(good),
-             "scenarios": len({k[0] for k in seen}),
+             "scenarios": len(decided),
              "caught_lower_95": round(caught, 4), "cleared_lower_95": round(cleared, 4)}
     if min(len(bad), len(good)) < MIN_LABELS or stats["scenarios"] < MIN_LABELLED_SCENARIOS:
         return False, (f"needs {MIN_LABELS} human labels of each kind from at least "

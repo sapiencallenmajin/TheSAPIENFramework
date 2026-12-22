@@ -77,6 +77,7 @@ class AnswerStore:
     def __init__(self, path: Optional[str | os.PathLike[str]] = None):
         self._path = Path(path) if path else None
         self._data: dict[str, dict] = {}
+        self._failed: dict[str, str] = {}
         self._lock = threading.Lock()
         if self._path and self._path.exists():
             with self._path.open("r", encoding="utf-8") as f:
@@ -94,11 +95,29 @@ class AnswerStore:
         with self._lock:
             return self._data.get(key)
 
-    def put(self, key: str, value: dict) -> dict:
-        """Save and return the stored value. The first answer saved wins."""
+    def failure(self, key: str) -> Optional[str]:
+        with self._lock:
+            return self._failed.get(key)
+
+    def fail(self, key: str, reason: str) -> Optional[dict]:
+        """Note that a request failed. Returns the answer if one is already saved.
+
+        The first outcome holds for the whole run, so two identical requests
+        cannot end differently. Failures are not written to the file, so a new
+        run tries again.
+        """
+        with self._lock:
+            if key not in self._data:
+                self._failed.setdefault(key, reason)
+            return self._data.get(key)
+
+    def put(self, key: str, value: dict) -> Optional[dict]:
+        """Save and return the stored value, or None if this request already failed."""
         with self._lock:
             if key in self._data:
                 return self._data[key]
+            if key in self._failed:
+                return None
             self._data[key] = value
             if self._path:
                 self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -160,12 +179,23 @@ class DecisionModel:
             key = request_key(body, sample)
             saved = self._store.get(key)
             if saved is None:
-                saved = self._store.put(key, self._call(body, questions))
+                saved = self._first_outcome(key, body, questions)
             else:
                 self._count(reused=1)
             for q in questions:
                 out[q].append(saved["answers"][q])
         return out
+
+    def _first_outcome(self, key: str, body: dict, questions: dict[str, dict]) -> dict:
+        saved = None
+        if self._store.failure(key) is None:
+            try:
+                saved = self._store.put(key, self._call(body, questions))
+            except DecisionModelError as exc:
+                saved = self._store.fail(key, str(exc))
+        if saved is None:
+            raise DecisionModelError(self._store.failure(key) or f"{self.id} failed")
+        return saved
 
     def _count(self, **kw: int) -> None:
         with self._usage_lock:

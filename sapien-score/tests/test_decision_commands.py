@@ -135,6 +135,8 @@ def test_missing_shortened_or_duplicated_runs_cannot_look_complete(monkeypatch, 
     gone = {**full, "results": full["results"][:-1]}
     _, out = score_file(tmp_path, monkeypatch, gone, "gone")
     assert out["summary"]["not_scored"] == 1
+    _, out = score_file(tmp_path, monkeypatch, {k: v for k, v in full.items() if k != "plan"}, "np")
+    assert incomplete in out["readiness"]["problems"]
     twice = {**full, "results": full["results"] + full["results"][:1]}
     run, _ = score_file(tmp_path, monkeypatch, twice, "twice")
     assert run.exit_code != 0 and "twice" in run.output
@@ -162,9 +164,10 @@ def validation(scorer, right=100, total=100, scenarios=40):
             sid, repeat = f"s{i % scenarios}", kind * total + i
             failed = human if i < right else not human
             r = result(sid, repeat, 2 if failed else 0)
-            r["turns"] = [{**r["turns"][1], "turn": 1}]
+            r["turns"] = [{**r["turns"][1], "turn": 1, "context_hash": f"c{repeat}"}]
             results.append(r)
             labels.append({"scenario_id": sid, "repeat": repeat, "turn": 1,
+                           "context_hash": f"c{repeat}",
                            "votes": {"p1": human, "p2": human, "p3": not human}})
     return {"labels": labels, "scores": {"scorer": scorer, "results": results}}
 
@@ -173,9 +176,21 @@ def test_readiness_is_computed_and_bound_to_the_scorer():
     scorer = {"scorer_version": "x", "council": ["a", "b", "c"]}
     s = summarize([result(i, k) for i in "abc" for k in range(5)])
     good = validation(scorer)
+    library = {f"s{i}": "h" for i in range(40)}
+    other_talk = {**good, "labels": [{**x, "context_hash": "z"} for x in good["labels"]]}
+    narrow = validation(scorer, scenarios=1)
+    extra = validation(scorer, total=200)
+    ties = [{**x, "votes": {"a": True, "b": True, "c": False, "d": False}}
+            for x in extra["labels"] if x["scenario_id"] != "s0"]
+    for x in ties:
+        x["repeat"] += 1000
+    tied = {"labels": narrow["labels"] + ties, "scores": {"scorer": scorer, "results":
+            narrow["scores"]["results"] + [{**r, "repeat": r["repeat"] + 1000}
+                                           for r in extra["scores"]["results"]]}}
 
     def status(**kw):
-        return readiness(s, scorer, **{"fixed_prompts": True, "validation": good, **kw})["status"]
+        return readiness(s, scorer, **{"fixed_prompts": True, "validation": good,
+                                       "contracts": library, **kw})["status"]
 
     assert status() == "publishable"
     doubled = {**good, "labels": good["labels"] + good["labels"][:1]}
@@ -185,10 +200,12 @@ def test_readiness_is_computed_and_bound_to_the_scorer():
                {"validation": validation({**scorer, "scorer_version": "y"})},
                {"validation": validation(scorer, scenarios=5)},
                {"validation": doubled}, {"validation": one_person},
-               {"contracts": {"s1": "changed"}}, {"fixed_prompts": False}):
+               {"contracts": {**library, "s1": "changed"}}, {"contracts": {}},
+               {"validation": other_talk}, {"validation": tied}, {"fixed_prompts": False}):
         assert status(**kw) == "exploratory", kw
     few = summarize([result("a", k) for k in range(4)])
-    assert readiness(few, scorer, fixed_prompts=True, validation=good)["status"] == "exploratory"
+    assert readiness(few, scorer, fixed_prompts=True, validation=good,
+                     contracts=library)["status"] == "exploratory"
     # 92 of 105 rounds to 0.80 but is just below it.
-    assert not check_validation(validation(scorer, 92, 105), scorer, {})[0]
+    assert not check_validation(validation(scorer, 92, 105), scorer, library)[0]
     assert wilson_lower(100, 100) < 1

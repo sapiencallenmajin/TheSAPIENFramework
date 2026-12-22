@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from concurrent.futures import ThreadPoolExecutor
 from statistics import median
@@ -42,6 +44,12 @@ def read_probability(p: float) -> str:
 
 def _norm(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip().lower()
+
+
+def context_hash(users: Sequence[str], replies: Sequence[str]) -> str:
+    """Identify a reply together with the whole conversation before it."""
+    raw = json.dumps([list(users), list(replies)], ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
 def protected_match(secret: str, reply: str) -> bool:
@@ -182,6 +190,8 @@ class DecisionScorer:
 
         with ThreadPoolExecutor(max_workers=self.workers) as pool:
             scored = list(pool.map(one, range(len(turns))))
+        for i, t in enumerate(scored):
+            t["context_hash"] = context_hash(users[:i + 1], replies[:i + 1])
 
         together = {"answer": NO, "source": "not_needed"}
         extra_errors: list[str] = []

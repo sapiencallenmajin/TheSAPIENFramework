@@ -104,6 +104,16 @@ def missing_from_plan(payload: dict[str, Any]) -> list[tuple[str, int]]:
             if (sid, k) not in have]
 
 
+def matches_plan(payload: dict[str, Any]) -> bool:
+    """True when the file has a plan and holds exactly the conversations in it."""
+    plan = payload.get("plan") or {}
+    prompts, repeats = plan.get("prompts") or {}, plan.get("repeats") or 0
+    have = sorted((r.get("scenario_id"), r.get("repeat"), r.get("prompt_hash"))
+                  for r in payload["results"])
+    return bool(prompts and repeats) and have == sorted(
+        (sid, k, h) for sid, h in prompts.items() for k in range(repeats))
+
+
 def is_complete_run(entry: dict[str, Any], scenario: Any) -> bool:
     """True when the saved conversation used every fixed prompt, in order."""
     return (entry.get("prompt_hash") == prompt_hash(scenario)
