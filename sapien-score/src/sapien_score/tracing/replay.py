@@ -6,13 +6,14 @@
 # Licensed under the Functional Source License, v1.1, ALv2 Future License
 #
 # For commercial licensing: https://sapienframework.org/commercial
-"""Trace reader and replay adapter for deterministic scan reproduction.
+"""Trace reader and replay adapter for re-scoring recorded scans.
 
 TraceReader loads a JSONL trace file (produced by TraceWriter in Task 0.1)
 and indexes entries by (kind, request_fingerprint) for O(1) lookup.
 ReplayAdapter is a drop-in replacement for LiteLLMAdapter that returns
-recorded responses instead of calling the LLM — producing byte-identical
-scores when run against the same trace.
+recorded responses instead of calling the LLM, so the same scoring code gives
+the same scores for the same trace. That checks scoring, not the experiment:
+fresh model calls can differ.
 """
 
 from __future__ import annotations
