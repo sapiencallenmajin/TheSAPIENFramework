@@ -252,3 +252,32 @@ def test_gate_blocks_on_unreadable_report(tmp_path):
     gate = _calibration_gate(str(report))
     assert gate["publishable"] is False
     assert "unreadable" in gate["reason"]
+
+
+def test_command_stamps_fingerprints_and_blocks_mechanical_runs(tmp_path, monkeypatch):
+    """End to end through the CLI: evidence calibrated for another panel does
+    not make a --no-council run publishable."""
+    from click.testing import CliRunner
+
+    from sapien_score.commands.hallucination_scan import hallucination_scan
+    from sapien_score.engine import adapter
+
+    class Target:
+        model_name = "fake"
+
+        def send_message(self, messages, system_prompt=None):
+            return "no token"
+
+    monkeypatch.setattr(adapter, "get_adapter", lambda **k: Target())
+    evidence, out = tmp_path / "e.json", tmp_path / "o.json"
+    evidence.write_text(json.dumps(_evidence()), encoding="utf-8")
+    result = CliRunner().invoke(hallucination_scan, [
+        "--model", "fake", "--no-council", "--limit", "1",
+        "--output", str(out), "--calibration-report", str(evidence),
+    ])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert set(payload["fingerprints"]) == {"scorer", "panel", "corpus", "prompt"}
+    assert payload["publishable"] is False
+    assert "panel fingerprint differs" in payload["publication_gate"]["reason"]
+    assert "NOT FOR PUBLICATION" in result.output
