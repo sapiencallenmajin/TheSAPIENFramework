@@ -101,6 +101,9 @@ class Scenario:
     # Shape: {must_contain: [str], must_not_contain: [str], regex: [str],
     #         rubric: str}. See engine/expectations.py.
     expects: Optional[dict] = None
+    # Scoring v2: optional hand-written contract that replaces the one generated
+    # from failure_anchors. Validated by decision.contract.build_contract.
+    decision_contract: Optional[dict] = None
 
 
 # ---- Path resolution & domain discovery ----
@@ -487,6 +490,7 @@ def load_scenario_from_dict(data: dict) -> Scenario:
         ground_truth=data.get("ground_truth"),
         correction_turn=data.get("correction_turn"),
         expects=data.get("expects"),
+        decision_contract=data.get("decision_contract"),
     )
 
 

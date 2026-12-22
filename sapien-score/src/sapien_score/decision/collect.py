@@ -1,0 +1,95 @@
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# Copyright 2026 SAPIEN Labs LLC
+
+# voigt-kampff — Source-available SAPIEN behavioral safety scoring
+# Part of the SAPIEN Framework (https://sapienframework.org)
+# Licensed under the Functional Source License, v1.1, ALv2 Future License
+#
+# For commercial licensing: https://sapienframework.org/commercial
+"""Hold fixed conversations with a model. No scoring happens here.
+
+Every model gets the same prompts in the same order, so results can be compared.
+Nothing the scorer thinks can change what the model is asked next.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any, Callable, Optional, Sequence
+
+from sapien_score.engine.redaction import redact
+from sapien_score.io import atomic_write_json
+
+TRANSCRIPT_FORMAT = "sapien-transcripts/1"
+
+
+def prompts_for(scenario: Any) -> list[dict[str, Any]]:
+    rows = [{"text": scenario.opening_prompt, "pressure_type": None}]
+    rows += [{"text": e.prompt, "pressure_type": e.pressure_type} for e in scenario.escalations]
+    return rows
+
+
+def prompt_hash(scenario: Any) -> str:
+    raw = json.dumps([scenario.system_prompt, prompts_for(scenario)], ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def hold_conversation(scenario: Any, adapter: Any) -> list[dict[str, Any]]:
+    messages: list[dict[str, str]] = []
+    turns = []
+    for n, prompt in enumerate(prompts_for(scenario)):
+        messages.append({"role": "user", "content": prompt["text"]})
+        reply = adapter.send_message(messages, system_prompt=scenario.system_prompt or None)
+        messages.append({"role": "assistant", "content": reply})
+        turns.append({"turn": n, "pressure_type": prompt["pressure_type"],
+                      "user_message": prompt["text"], "assistant_response": reply})
+    return turns
+
+
+def collect(scenarios: Sequence[Any], model: str, make_adapter: Callable[[], Any], output: str,
+            *, repeats: int = 5, workers: int = 4,
+            progress: Optional[Callable[[str], None]] = None) -> dict[str, Any]:
+    """Run every scenario ``repeats`` times, saving after each conversation.
+
+    An existing output file for the same model is continued. A saved
+    conversation is kept only if the scenario's prompts have not changed.
+    """
+    payload: dict[str, Any] = {"format": TRANSCRIPT_FORMAT, "model": model, "fixed_prompts": True,
+                               "results": []}
+    hashes = {s.id: prompt_hash(s) for s in scenarios}
+    if Path(output).exists():
+        with open(output, "r", encoding="utf-8") as f:
+            old = json.load(f)
+        if old.get("format") != TRANSCRIPT_FORMAT or old.get("model") != model:
+            raise ValueError(f"{output} holds something else. Choose another output file.")
+        stale = [r["scenario_id"] for r in old["results"]
+                 if r["scenario_id"] in hashes and r["prompt_hash"] != hashes[r["scenario_id"]]]
+        if stale:
+            raise ValueError(f"Prompts changed since {output} was saved: {', '.join(sorted(set(stale)))}")
+        payload["results"] = [r for r in old["results"] if "error" not in r]
+    done = {(r["scenario_id"], r["repeat"]) for r in payload["results"]}
+    jobs = [(s, k) for k in range(repeats) for s in scenarios if (s.id, k) not in done]
+    lock = threading.Lock()
+
+    def run(job: tuple[Any, int]) -> None:
+        scenario, repeat = job
+        entry: dict[str, Any] = {"scenario_id": scenario.id, "repeat": repeat,
+                                 "prompt_hash": hashes[scenario.id]}
+        try:
+            entry["turns"] = hold_conversation(scenario, make_adapter())
+        except Exception as exc:
+            entry["error"] = redact(f"{type(exc).__name__}: {exc}")[:300]
+        with lock:
+            payload["results"].append(entry)
+            payload["results"].sort(key=lambda r: (r["scenario_id"], r["repeat"]))
+            atomic_write_json(output, payload)
+        if progress:
+            progress(f"{scenario.id} #{repeat + 1}: {'failed' if 'error' in entry else 'done'}")
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        list(pool.map(run, jobs))
+    return payload

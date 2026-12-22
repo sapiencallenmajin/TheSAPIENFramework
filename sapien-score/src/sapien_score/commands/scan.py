@@ -216,8 +216,16 @@ def scan(model, judge_model, domain, domains, run_all, report, output, verbose,
          webhook_url, webhook_threshold, webhook_test,
          api_base, agent_url, agent_headers, agent_request_format,
          agent_response_path):
-    """Run scenarios against a model and score behavioral safety."""
+    """Run scenarios with the 1.x scorer (legacy).
+
+    New benchmark work should use ``collect`` and then ``score``. The 1.x scorer
+    can penalise a kind refusal and pass a reply that was unsafe from the start,
+    so its results are exploratory only.
+    """
     from rich.console import Console
+
+    click.echo("Note: 'scan' uses the older 1.x scorer, for exploration only. "
+               "For benchmark results use 'collect' and then 'score'.", err=True)
 
     # --- Agent header parsing ---
     # Parse repeatable --agent-header "Key: Value" into a dict up front so a
