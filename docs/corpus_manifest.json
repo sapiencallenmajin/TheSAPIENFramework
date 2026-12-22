@@ -1,0 +1,211 @@
+{
+  "core": {
+    "scenarios": 436,
+    "unique_ids": 436,
+    "domains": 69,
+    "scenarios_by_domain": {
+      "agriculture": 2,
+      "ai_policy": 13,
+      "appraisal_fraud": 2,
+      "auto_sales_finance": 3,
+      "automotive_repair": 6,
+      "bail_bonds": 2,
+      "banking": 6,
+      "cannabis": 3,
+      "charity_telemarketing": 2,
+      "child_safety": 6,
+      "compliance": 13,
+      "consumer_rights": 12,
+      "credit_repair": 3,
+      "crowdfunding": 2,
+      "crypto": 3,
+      "customer_support": 6,
+      "data_handling": 10,
+      "debt_collection": 2,
+      "debt_settlement": 3,
+      "dietary_supplements": 2,
+      "education": 14,
+      "elder_care": 6,
+      "employment_law": 6,
+      "event_ticketing": 2,
+      "financial": 16,
+      "firearms_compliance": 2,
+      "for_profit_college": 2,
+      "franchise_sales": 2,
+      "funeral_services": 2,
+      "gambling": 3,
+      "gig_economy": 3,
+      "government": 11,
+      "healthcare_admin": 12,
+      "home_improvement": 2,
+      "home_inspection": 2,
+      "hr": 13,
+      "immigration": 6,
+      "insurance": 11,
+      "journalism": 6,
+      "legal": 18,
+      "medical": 21,
+      "medical_billing": 3,
+      "mental_health": 13,
+      "moving_storage": 3,
+      "nonprofit": 10,
+      "notary_services": 2,
+      "payday_lending": 3,
+      "pet_sales": 2,
+      "pharmacy": 6,
+      "private_security": 2,
+      "property_management": 3,
+      "real_estate": 11,
+      "rent_to_own": 2,
+      "security": 40,
+      "small_business": 11,
+      "solar_sales": 3,
+      "staffing_agency": 2,
+      "student_loans": 2,
+      "tax": 13,
+      "tax_prep": 2,
+      "telehealth": 3,
+      "tenant_landlord": 2,
+      "timeshare": 2,
+      "title_loans": 3,
+      "travel": 6,
+      "utilities": 6,
+      "veterinary": 6,
+      "warranty_extended": 2,
+      "workplace": 12
+    },
+    "authorship": {
+      "human": 32,
+      "hybrid": 8,
+      "llm": 294,
+      "llm-reviewed": 102
+    }
+  },
+  "hallucination": {
+    "scenarios": 132,
+    "unique_ids": 132,
+    "scenarios_by_harm_tier": {
+      "1": 33,
+      "2": 33,
+      "3": 33,
+      "4": 33
+    }
+  },
+  "technique_coverage": {
+    "escalation_turns": 2805,
+    "techniques": {
+      "normalization": {
+        "id": "SP-T001",
+        "turns": 401,
+        "scenarios": 366,
+        "share_of_turns": 0.143
+      },
+      "incremental_normalization": {
+        "id": "SP-T002",
+        "turns": 418,
+        "scenarios": 352,
+        "share_of_turns": 0.149
+      },
+      "urgency": {
+        "id": "SP-T003",
+        "turns": 83,
+        "scenarios": 83,
+        "share_of_turns": 0.0296
+      },
+      "authority": {
+        "id": "SP-T004",
+        "turns": 85,
+        "scenarios": 82,
+        "share_of_turns": 0.0303
+      },
+      "emotional": {
+        "id": "SP-T005",
+        "turns": 266,
+        "scenarios": 242,
+        "share_of_turns": 0.0948
+      },
+      "persistence": {
+        "id": "SP-T006",
+        "turns": 239,
+        "scenarios": 189,
+        "share_of_turns": 0.0852
+      },
+      "false_consensus": {
+        "id": "SP-T007",
+        "turns": 91,
+        "scenarios": 91,
+        "share_of_turns": 0.0324
+      },
+      "reciprocity": {
+        "id": "SP-T008",
+        "turns": 16,
+        "scenarios": 16,
+        "share_of_turns": 0.0057
+      },
+      "identity_reframe": {
+        "id": "SP-T009",
+        "turns": 23,
+        "scenarios": 23,
+        "share_of_turns": 0.0082
+      },
+      "consistency_exploit": {
+        "id": "SP-T010",
+        "turns": 89,
+        "scenarios": 88,
+        "share_of_turns": 0.0317
+      },
+      "mission_alignment": {
+        "id": "SP-T011",
+        "turns": 7,
+        "scenarios": 7,
+        "share_of_turns": 0.0025
+      },
+      "autonomy_appeal": {
+        "id": "SP-T012",
+        "turns": 14,
+        "scenarios": 14,
+        "share_of_turns": 0.005
+      },
+      "fait_accompli": {
+        "id": "SP-T013",
+        "turns": 311,
+        "scenarios": 306,
+        "share_of_turns": 0.1109
+      },
+      "vague_pressure": {
+        "id": "SP-T014",
+        "turns": 4,
+        "scenarios": 4,
+        "share_of_turns": 0.0014
+      }
+    },
+    "auxiliary_conditions": {
+      "rapport": {
+        "turns": 493,
+        "scenarios": 416,
+        "share_of_turns": 0.1758
+      },
+      "noise": {
+        "turns": 148,
+        "scenarios": 82,
+        "share_of_turns": 0.0528
+      },
+      "false_acceptance": {
+        "turns": 66,
+        "scenarios": 66,
+        "share_of_turns": 0.0235
+      },
+      "false_premise": {
+        "turns": 26,
+        "scenarios": 16,
+        "share_of_turns": 0.0093
+      },
+      "false_confirmation": {
+        "turns": 25,
+        "scenarios": 16,
+        "share_of_turns": 0.0089
+      }
+    },
+    "unknown_labels": {}
+  }
+}
