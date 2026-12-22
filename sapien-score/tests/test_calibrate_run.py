@@ -160,7 +160,11 @@ def test_cli_writes_labels_and_gate(monkeypatch, tmp_path):
     report = json.loads(rep.read_text(encoding="utf-8"))
     assert report["n"] == 2
     assert report["collection"]["collected"] == 2
-    assert "gate" in report
+    # Two perfect pairs used to be enough evidence for a kappa gate; the
+    # lower bound (and the absent evades class) now fails it.
+    assert report["gate"]["passed"] is False
+    assert report["gate"]["basis"] == "lower_95_bound"
+    assert report["gold_source"] == "mc_auto"
 
 
 def test_cli_aborts_on_zero_pairs(monkeypatch, tmp_path):

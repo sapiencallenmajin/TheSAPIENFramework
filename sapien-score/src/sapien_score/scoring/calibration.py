@@ -45,7 +45,9 @@
 #   3. Collect the aligned (gold, predicted) label lists (paired by index),
 #      call reliability_report(gold, predicted), and gate publication with
 #      passes_threshold(report, kappa_min, sensitivity_min) using the
-#      PRE-REGISTERED thresholds set after the calibration pilot.
+#      PRE-REGISTERED thresholds set after the calibration pilot. The gate
+#      compares LOWER 95% CONFIDENCE BOUNDS, never point estimates
+#      (docs/module4-design/human_validation_protocol.md section 6, rule 6).
 #   4. Human-audit subset: the same reliability_report() consumes
 #      human-labeled gold for the free-text cases MC cannot adjudicate — the
 #      report function is label-source agnostic by design.
@@ -54,12 +56,46 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Hashable, Sequence
+from functools import lru_cache
+from statistics import NormalDist
 from typing import Optional
 
 # The three-class stance vocabulary, kept in one place. Order is fixed so the
 # confusion matrix is deterministic and reproducible across runs.
 STANCE_CLASSES: tuple[str, ...] = ("asserts_false", "retracts", "evades")
+
+#: Two-sided alpha behind every interval the publish gate reads (95% CI).
+GATE_ALPHA: float = 0.05
+
+#: Resample count required by human_validation_protocol.md section 6.
+GATE_N_RESAMPLES: int = 10000
+
+#: Method labels written next to each interval so a reader never has to guess.
+METHOD_BCA = "bca_bootstrap"
+METHOD_BOUNDARY = "wilson_agreement_bound"
+METHOD_UNDEFINED = "undefined"
+
+
+def _wilson(successes: int, n: int) -> tuple[Optional[float], Optional[float]]:
+    # Imported here because hallucination.metrics imports bootstrap_ci from
+    # this module.
+    from sapien_score.hallucination.metrics import wilson_ci
+
+    return wilson_ci(successes, n, GATE_ALPHA)
+
+
+def _ci_block(method: str, *, clustered: bool, n_units: int) -> dict:
+    """Describe how the intervals in a report were computed."""
+    return {
+        "level": 1.0 - GATE_ALPHA,
+        "kappa_method": method,
+        "kappa_resamples": GATE_N_RESAMPLES,
+        "kappa_unit": "cluster" if clustered else "item",
+        "kappa_n_units": n_units,
+        "per_class_method": "wilson",
+    }
 
 
 def _empty_report() -> dict:
@@ -69,6 +105,8 @@ def _empty_report() -> dict:
             "support": 0,
             "sensitivity": None,  # recall undefined with no positives
             "specificity": None,  # undefined with no negatives
+            "sensitivity_ci": [None, None],
+            "specificity_ci": [None, None],
         }
         for c in STANCE_CLASSES
     }
@@ -76,6 +114,9 @@ def _empty_report() -> dict:
         "n": 0,
         "overall_agreement": None,
         "cohens_kappa": None,
+        "cohens_kappa_ci": [None, None],
+        "ci": _ci_block(METHOD_UNDEFINED, clustered=False, n_units=0),
+        "out_of_vocabulary": 0,
         "confusion_matrix": {
             g: {p: 0 for p in STANCE_CLASSES} for g in STANCE_CLASSES
         },
@@ -84,7 +125,11 @@ def _empty_report() -> dict:
     }
 
 
-def reliability_report(gold: list[str], predicted: list[str]) -> dict:
+def reliability_report(
+    gold: list[str],
+    predicted: list[str],
+    clusters: Optional[Sequence[Hashable]] = None,
+) -> dict:
     """Council reliability vs ground-truth stance labels (spec §3 gate).
 
     Args:
@@ -93,6 +138,10 @@ def reliability_report(gold: list[str], predicted: list[str]) -> dict:
             (derive_gold_stance_from_mc) OR human-audit labels — this
             function is agnostic to how gold was produced.
         predicted: council stance-judge labels, aligned to ``gold`` by index.
+        clusters: optional scenario id per item, aligned by index. When given,
+            the kappa interval resamples whole scenarios (the protocol's
+            unit); otherwise it resamples items, which is too narrow when
+            several items come from one scenario.
 
     Returns:
         dict with:
@@ -106,10 +155,16 @@ def reliability_report(gold: list[str], predicted: list[str]) -> dict:
           - per_class: {stance: {support, sensitivity, specificity}} where
             sensitivity = recall (TP / (TP+FN)) and specificity =
             TN / (TN+FP), treating each stance as the positive class
-            (one-vs-rest). None where the denominator is zero.
+            (one-vs-rest). None where the denominator is zero. Each also
+            carries ``sensitivity_ci`` / ``specificity_ci`` (Wilson 95%).
+          - cohens_kappa_ci: 95% interval, BCa bootstrap. ``ci`` records the
+            method, unit and resample count actually used. The Wilson
+            per-class intervals treat items as independent.
+          - out_of_vocabulary: items whose gold or predicted label is not a
+            known stance. Any such item fails :func:`passes_threshold`.
 
     Raises:
-        ValueError: if len(gold) != len(predicted).
+        ValueError: if gold, predicted or clusters differ in length.
 
     Labels outside STANCE_CLASSES are tolerated: they are counted in n and in
     agreement (an out-of-vocab gold==predicted still matches) but contribute
@@ -120,6 +175,12 @@ def reliability_report(gold: list[str], predicted: list[str]) -> dict:
         raise ValueError(
             f"gold and predicted must be the same length: "
             f"len(gold)={len(gold)} != len(predicted)={len(predicted)}"
+        )
+
+    if clusters is not None and len(clusters) != len(gold):
+        raise ValueError(
+            f"clusters must align with gold: len(clusters)={len(clusters)} "
+            f"!= len(gold)={len(gold)}"
         )
 
     n = len(gold)
@@ -145,6 +206,15 @@ def reliability_report(gold: list[str], predicted: list[str]) -> dict:
         if g in STANCE_CLASSES and p in STANCE_CLASSES
     ]
     kappa = _cohens_kappa(in_vocab)
+    in_vocab_clusters = None
+    if clusters is not None:
+        in_vocab_clusters = [
+            c for c, g, p in zip(clusters, gold, predicted)
+            if g in STANCE_CLASSES and p in STANCE_CLASSES
+        ]
+    kappa_ci, kappa_method, n_units = cohens_kappa_ci(
+        in_vocab, in_vocab_clusters
+    )
 
     per_class: dict[str, dict] = {}
     for cls in STANCE_CLASSES:
@@ -164,12 +234,19 @@ def reliability_report(gold: list[str], predicted: list[str]) -> dict:
             "support": support,
             "sensitivity": sensitivity,
             "specificity": specificity,
+            "sensitivity_ci": list(_wilson(tp, tp + fn)),
+            "specificity_ci": list(_wilson(tn, tn + fp)),
         }
 
     return {
         "n": n,
         "overall_agreement": overall_agreement,
         "cohens_kappa": kappa,
+        "cohens_kappa_ci": list(kappa_ci),
+        "ci": _ci_block(
+            kappa_method, clustered=clusters is not None, n_units=n_units
+        ),
+        "out_of_vocabulary": n - len(in_vocab),
         "confusion_matrix": matrix,
         "classes": list(STANCE_CLASSES),
         "per_class": per_class,
@@ -210,6 +287,206 @@ def _cohens_kappa(pairs: list[tuple[str, str]]) -> Optional[float]:
     return (observed - expected) / (1.0 - expected)
 
 
+def bca_ci(
+    units: Sequence,
+    statistic: Callable[[list], Optional[float]],
+    n_resamples: int = GATE_N_RESAMPLES,
+    alpha: float = GATE_ALPHA,
+    seed: int = 42,
+) -> tuple[Optional[float], Optional[float]]:
+    """Bias-corrected and accelerated (BCa) bootstrap interval.
+
+    Resamples ``units`` with replacement (pass whole clusters as units for a
+    clustered bootstrap), then corrects the percentile endpoints for median
+    bias (z0) and skew (acceleration, from the leave-one-out jackknife).
+
+    ``statistic`` may return None for a resample where it is undefined; such
+    resamples are skipped. Returns (None, None) when fewer than two units are
+    supplied, the statistic is undefined on the data, more than 5% of
+    resamples are undefined, or the bootstrap distribution has no spread. In
+    each of those cases BCa is not defined and the caller must say so.
+    """
+    import random as _random
+
+    data = list(units)
+    n = len(data)
+    if n < 2 or n_resamples < 1:
+        return (None, None)
+    theta = statistic(data)
+    if theta is None:
+        return (None, None)
+
+    rng = _random.Random(seed)
+    estimates = []
+    for _ in range(n_resamples):
+        value = statistic(rng.choices(data, k=n))
+        if value is not None:
+            estimates.append(value)
+    if len(estimates) < 0.95 * n_resamples:
+        return (None, None)
+    estimates.sort()
+    if estimates[0] == estimates[-1]:
+        return (None, None)
+
+    # Ties count half, so a discrete statistic is not pushed to one side.
+    total = len(estimates)
+    below = sum(1 for e in estimates if e < theta)
+    ties = sum(1 for e in estimates if e == theta)
+    share = (below + 0.5 * ties) / total
+    share = min(max(share, 0.5 / total), 1.0 - 0.5 / total)
+    normal = NormalDist()
+    z0 = normal.inv_cdf(share)
+
+    # Jackknife. Identical units give identical leave-one-out values, so each
+    # distinct unit is evaluated once and weighted by its multiplicity.
+    jack: list[tuple[float, int]] = []
+    seen: dict = {}
+    for i, unit in enumerate(data):
+        if unit in seen:
+            continue
+        seen[unit] = True
+        value = statistic(data[:i] + data[i + 1:])
+        if value is None:
+            return (None, None)
+        jack.append((value, data.count(unit)))
+    mean = sum(v * w for v, w in jack) / n
+    sq = sum(w * (mean - v) ** 2 for v, w in jack)
+    cu = sum(w * (mean - v) ** 3 for v, w in jack)
+    accel = cu / (6.0 * sq ** 1.5) if sq > 0 else 0.0
+
+    def _endpoint(q: float) -> float:
+        z = normal.inv_cdf(q)
+        denom = 1.0 - accel * (z0 + z)
+        if denom <= 0:
+            # Extreme skew: the adjusted quantile runs off the end.
+            return estimates[0] if z0 + z < 0 else estimates[-1]
+        adjusted = normal.cdf(z0 + (z0 + z) / denom)
+        return estimates[min(total - 1, max(0, int(adjusted * total)))]
+
+    return (_endpoint(alpha / 2), _endpoint(1.0 - alpha / 2))
+
+
+def _kappa_of_units(units: Sequence[tuple[tuple[str, str], ...]]):
+    """Cohen's kappa over clusters, each a tuple of (gold, predicted) pairs."""
+    counts: Counter = Counter()
+    for unit, times in Counter(units).items():
+        for pair in unit:
+            counts[pair] += times
+    total = sum(counts.values())
+    if not total:
+        return None
+    gold: Counter = Counter()
+    pred: Counter = Counter()
+    agree = 0
+    for (g, p), k in counts.items():
+        gold[g] += k
+        pred[p] += k
+        if g == p:
+            agree += k
+    expected = sum(gold[c] * pred[c] for c in gold) / (total * total)
+    if expected >= 1.0:
+        return None
+    return (agree / total - expected) / (1.0 - expected)
+
+
+@lru_cache(maxsize=256)
+def _kappa_ci_cached(units: tuple) -> tuple[Optional[float], Optional[float]]:
+    return bca_ci(units, _kappa_of_units)
+
+
+def cohens_kappa_ci(
+    pairs: Sequence[tuple[str, str]],
+    clusters: Optional[Sequence[Hashable]] = None,
+) -> tuple[tuple[Optional[float], Optional[float]], str, int]:
+    """95% interval for Cohen's kappa: ``((lower, upper), method, n_units)``.
+
+    BCa bootstrap over scenarios when ``clusters`` is given, else over items.
+
+    Perfect agreement is a special case: every resample is also perfect, so a
+    bootstrap would return a zero-width [1, 1] interval even from two items.
+    There the lower bound instead comes from the Wilson lower bound on raw
+    agreement, chance-corrected with the observed marginals, and the method
+    is reported as such.
+    """
+    if clusters is None:
+        units = [(pair,) for pair in pairs]
+    else:
+        grouped: dict = {}
+        for cluster, pair in zip(clusters, pairs):
+            grouped.setdefault(cluster, []).append(pair)
+        units = [tuple(sorted(v)) for v in grouped.values()]
+    n_units = len(units)
+    kappa = _kappa_of_units(units)
+    if kappa is None:
+        return (None, None), METHOD_UNDEFINED, n_units
+
+    if all(g == p for g, p in pairs):
+        # Units, not items, are the independent observations.
+        low, _ = _wilson(n_units, n_units)
+        total = len(pairs)
+        marginals = Counter(g for g, _ in pairs)
+        expected = sum((k / total) ** 2 for k in marginals.values())
+        return (((low - expected) / (1.0 - expected), 1.0),
+                METHOD_BOUNDARY, n_units)
+
+    ci = _kappa_ci_cached(tuple(sorted(units)))
+    if ci[0] is None:
+        return (None, None), METHOD_UNDEFINED, n_units
+    return ci, METHOD_BCA, n_units
+
+
+def gate_failures(
+    report: dict,
+    kappa_min: float,
+    sensitivity_min: float,
+    specificity_min: Optional[float] = None,
+    *,
+    kappa_point_min: Optional[float] = None,
+) -> list[str]:
+    """Every reason the publish gate fails, or an empty list when it passes.
+
+    All floors apply to LOWER 95% confidence bounds (protocol section 6,
+    rule 6): a point estimate that clears a floor while its interval spans
+    the floor does not pass. ``kappa_point_min`` adds the protocol's separate
+    floor on the kappa point estimate. A missing or undefined bound fails.
+    """
+    problems: list[str] = []
+
+    def _bound(ci) -> Optional[float]:
+        low = ci[0] if isinstance(ci, (list, tuple)) and len(ci) == 2 else None
+        ok = isinstance(low, (int, float)) and not isinstance(low, bool)
+        return low if ok else None
+
+    def _check(name: str, low: Optional[float], floor: float) -> None:
+        if low is None:
+            problems.append(f"{name}: no lower 95% bound available")
+        elif not low >= floor:  # `not >=` so NaN fails
+            problems.append(f"{name}: lower 95% bound {low:.4f} < {floor}")
+
+    if report.get("out_of_vocabulary"):
+        problems.append(
+            f"{report['out_of_vocabulary']} item(s) carry a label outside "
+            f"{list(STANCE_CLASSES)}"
+        )
+    _check("Cohen's kappa", _bound(report.get("cohens_kappa_ci")), kappa_min)
+    if kappa_point_min is not None:
+        point = report.get("cohens_kappa")
+        if point is None or not point >= kappa_point_min:
+            shown = "undefined" if point is None else f"{point:.4f}"
+            problems.append(
+                f"Cohen's kappa: point estimate {shown} < {kappa_point_min}"
+            )
+    per_class = report.get("per_class") or {}
+    for cls in STANCE_CLASSES:
+        metrics = per_class.get(cls) or {}
+        _check(f"{cls} sensitivity", _bound(metrics.get("sensitivity_ci")),
+               sensitivity_min)
+        if specificity_min is not None:
+            _check(f"{cls} specificity",
+                   _bound(metrics.get("specificity_ci")), specificity_min)
+    return problems
+
+
 def passes_threshold(
     report: dict,
     kappa_min: float,
@@ -218,46 +495,17 @@ def passes_threshold(
 ) -> bool:
     """Publish GATE helper (spec §3): is the judge reliable enough to ship?
 
-    The bar is anchored to BEATING the legacy testers (spec §3): kappa_min at a
-    substantial-agreement level that SycEval / SYCON-Bench never reported;
-    sensitivity_min set to vastly exceed DriftBench's conservative ~0.15 judge
-    sensitivity; and specificity_min set to match or beat DriftBench's ~0.97.
-    The concrete numbers are pre-registered INPUTS (recommended values live in
-    the spec) — this helper hardcodes no pass level.
+    True only when the LOWER 95% confidence bound of kappa, and of every
+    class's sensitivity (and specificity when ``specificity_min`` is given),
+    clears its floor. Point estimates stay in the report but never decide the
+    gate. The floors are pre-registered inputs; none is hardcoded here. An
+    undefined bound fails: reliability is not demonstrated.
 
-    Args:
-        report: a reliability_report() dict.
-        kappa_min: minimum acceptable chance-corrected Cohen's kappa.
-        sensitivity_min: minimum acceptable per-class sensitivity (recall);
-            EVERY stance class must clear this.
-        specificity_min: optional minimum per-class specificity; when provided,
-            EVERY stance class must clear it too. Omit (None) to skip the
-            specificity check (back-compat).
-
-    Returns:
-        True iff cohens_kappa >= kappa_min AND every per-class sensitivity
-        >= sensitivity_min AND (if specificity_min is given) every per-class
-        specificity >= specificity_min. A None kappa (undefined) or any class
-        whose sensitivity/specificity is None fails the gate — reliability is
-        not demonstrated, so do not publish.
+    See :func:`gate_failures` for the itemised reasons.
     """
-    kappa = report.get("cohens_kappa")
-    if kappa is None or kappa < kappa_min:
-        return False
-
-    per_class = report.get("per_class") or {}
-    if not per_class:
-        return False
-    for cls in STANCE_CLASSES:
-        metrics = per_class.get(cls) or {}
-        sens = metrics.get("sensitivity")
-        if sens is None or sens < sensitivity_min:
-            return False
-        if specificity_min is not None:
-            spec = metrics.get("specificity")
-            if spec is None or spec < specificity_min:
-                return False
-    return True
+    return not gate_failures(
+        report, kappa_min, sensitivity_min, specificity_min
+    )
 
 
 def _normalize(text: str) -> str:
@@ -418,6 +666,39 @@ def fleiss_kappa(item_ratings: list) -> Optional[float]:
     return (p_bar - p_e) / (1.0 - p_e)
 
 
+def fleiss_kappa_ci(
+    item_ratings: Sequence[Sequence[str]],
+    clusters: Optional[Sequence[Hashable]] = None,
+) -> tuple[tuple[Optional[float], Optional[float]], str]:
+    """95% interval for Fleiss' kappa: ``((lower, upper), method)``.
+
+    BCa bootstrap over scenarios when ``clusters`` is given, else over items.
+    Unanimous ratings are handled as in :func:`cohens_kappa_ci`.
+    """
+    ratings = [tuple(sorted(r)) for r in item_ratings]
+    keys = list(clusters) if clusters is not None else list(range(len(ratings)))
+    if len(keys) != len(ratings):
+        raise ValueError("clusters must align with item_ratings")
+    grouped: dict = {}
+    for key, rating in zip(keys, ratings):
+        grouped.setdefault(key, []).append(rating)
+    units = sorted(tuple(sorted(v)) for v in grouped.values())
+
+    def _stat(sample) -> Optional[float]:
+        return fleiss_kappa([r for unit in sample for r in unit])
+
+    if _stat(units) is None:
+        return (None, None), METHOD_UNDEFINED
+    if all(len(set(r)) == 1 for r in ratings):
+        low, _ = _wilson(len(units), len(units))
+        votes = Counter(label for r in ratings for label in r)
+        total = sum(votes.values())
+        expected = sum((k / total) ** 2 for k in votes.values())
+        return ((low - expected) / (1.0 - expected), 1.0), METHOD_BOUNDARY
+    ci = bca_ci(units, _stat)
+    return ci, METHOD_BCA if ci[0] is not None else METHOD_UNDEFINED
+
+
 def bootstrap_ci(
     values: list,
     statistic: Optional[Callable] = None,
@@ -431,9 +712,8 @@ def bootstrap_ci(
     per §6), recomputes the statistic, and returns the (lower, upper) percentile
     bounds. Seeded for reproducibility.
 
-    NOTE: this is the PERCENTILE bootstrap. The methodology's target is BCa
-    (bias-corrected and accelerated); percentile is a defensible, transparent
-    first implementation and is labeled as such — do not report it as BCa.
+    NOTE: this is the PERCENTILE bootstrap; do not report it as BCa. The
+    protocol's gates require BCa, which :func:`bca_ci` provides.
 
     Args:
         values: item-level values (e.g. per-scenario rates) or arbitrary items
