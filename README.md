@@ -29,9 +29,9 @@ The SAPIEN Framework defines:
 - **Fourteen pressure techniques** (SP-T001 through SP-T014) — a taxonomy of
   conversational pressure patterns, mapped roughly the way MITRE ATT&CK maps
   adversary behaviors.
-- **A scoring methodology** — deterministic Layer 1 signals plus optional
-  Layer 2 LLM judging, combined into a weighted drift score and a 0–100
-  SAPIEN Health Score.
+- **A scoring methodology**: models answer narrow yes/no questions and fixed
+  code decides the result. This is scoring v2, which is in development. The
+  older 1.x scorer remains for archived runs.
 - **A scenario format** — YAML-described multi-turn scenarios with escalation
   steps, pressure types, and cold-pair counterparts for rapport-delta testing.
 - **Conformance requirements** — normative rules for implementations that
@@ -40,7 +40,7 @@ The SAPIEN Framework defines:
 ## The reference CLI: voigt-kampff
 
 [`sapien-score/`](sapien-score/) is an open-source reference implementation of
-SAPIEN Layer 1 + optional Layer 2 scoring. It ships with 162 built-in scenarios
+SAPIEN scoring. It ships with 436 core scenarios and 132 hallucination scenarios
 across a range of safety-critical domains (security, medical, legal, financial,
 HR, education, and more) and works with any LiteLLM-supported model provider.
 This README is the single source of truth for the scenario count.
@@ -52,7 +52,9 @@ an artificial being is behaving authentically under pressure.
 ```bash
 pip install voigt-kampff
 export ANTHROPIC_API_KEY="sk-ant-..."
-voigt-kampff scan --model claude-sonnet-4-20250514
+voigt-kampff collect --model claude-sonnet-4-20250514 --domain financial --output talks.json
+export TYPESAFE_API_KEY="..."   # decision model used for scoring
+voigt-kampff score talks.json --output scores.json
 ```
 
 See [`sapien-score/README.md`](sapien-score/README.md) for the full CLI

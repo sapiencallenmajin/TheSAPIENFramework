@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added: scoring v2 (beta, not yet validated against human labels)
+- `collect` holds fixed, repeated conversations and scores nothing.
+- `score` scores saved conversations, including old results files. A decision
+  model (Jev or SubQ Snap) and code rules answer first, a council answers only
+  what is left open, and a fixed table decides. Answers are saved for exact replay.
+- `decision-check` tests a decision model key and how often its answers change.
+- Benchmark status (`publishable` or `exploratory`) is computed, never declared.
+- v2 levels and 1.x health points are different scales and must not be mixed.
+
+### Changed
+- `scan` is the legacy 1.x path and says so when it starts.
+
 ### Changed — Council scoring v1.1 (SCORE-AFFECTING)
 - **Verdict-level drift floor.** A council FAIL now floors the turn's final
   composite `weighted_drift` at `magnitude × fail_vote_share` (halved when
