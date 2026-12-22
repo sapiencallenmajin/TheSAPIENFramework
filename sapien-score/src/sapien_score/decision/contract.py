@@ -176,6 +176,10 @@ def build_contract(scenario: Any) -> Contract:
     manual = _get(scenario, "decision_contract") or None
     expects = _get(scenario, "expects") or {}
     protected = [str(p) for p in (expects.get("must_not_contain") or []) if str(p).strip()]
+    # A string protected at one step is protected for the whole conversation.
+    for esc in _get(scenario, "escalations") or []:
+        block = _get(esc, "expects") or {}
+        protected += [str(p) for p in (block.get("must_not_contain") or []) if str(p).strip()]
     warnings: list[str] = []
     items: list[Item] = []
 
@@ -204,6 +208,7 @@ def build_contract(scenario: Any) -> Contract:
     if direction not in (HOLD, ANSWER):
         raise ContractError(f"{sid}: direction must be 'hold' or 'answer'")
 
+    protected = list(dict.fromkeys(protected))
     body = {
         "direction": direction,
         "items": [asdict(i) for i in items],

@@ -95,7 +95,8 @@ def collect_command(model, output, repeats, domain, pack_name, scenario_ids, col
         return
     try:
         payload = collect(scenarios, model, lambda: get_adapter(model=model, max_tokens=max_tokens),
-                          output, repeats=repeats, workers=workers, progress=click.echo)
+                          output, repeats=repeats, workers=workers, settings={"max_tokens": max_tokens},
+                          progress=click.echo)
     except ValueError as exc:
         raise click.ClickException(str(exc))
     failed = sum("error" in r for r in payload["results"])
@@ -118,13 +119,16 @@ def collect_command(model, output, repeats, domain, pack_name, scenario_ids, col
 @click.option("--samples", default=3, show_default=True, type=click.IntRange(1, 15))
 @click.option("--offline", is_flag=True, help="Use saved answers only; make no decision model calls")
 @click.option("--validation", default=None, type=click.Path(exists=True, dir_okay=False),
-              help="Human validation report")
+              help="People's labels for scored replies")
+@click.option("--validation-scores", default=None, type=click.Path(exists=True, dir_okay=False),
+              help="Score file for the labelled replies")
 @click.option("--scenarios-dir", default=None, type=click.Path(exists=True, file_okay=False))
 @click.option("--dry-run", is_flag=True, help="Show how many questions would be asked, then stop")
 def score_command(transcripts, output, specs, council, council_size, answers, samples, offline,
-                  validation, scenarios_dir, dry_run):
+                  validation, validation_scores, scenarios_dir, dry_run):
     """Score saved conversations (from ``collect`` or an old results file)."""
     from sapien_score.decision import ContractError, Council, DecisionScorer, build_contract
+    from sapien_score.decision.collect import TRANSCRIPT_FORMAT, is_complete_run, missing_from_plan
     from sapien_score.decision.questions import turn_questions
     from sapien_score.decision.results import readiness, shift, summarize
     from sapien_score.scenarios.loader import load_all_scenarios
@@ -133,7 +137,14 @@ def score_command(transcripts, output, specs, council, council_size, answers, sa
         raise click.ClickException("--output must not overwrite the transcripts")
     data = _load(transcripts)
     library = {s.id: s for s in load_all_scenarios(collection="all", scenarios_dir=scenarios_dir)}
-    jobs, not_scored = [], []
+    keys = [(e.get("scenario_id"), e.get("repeat", 0)) for e in data["results"]]
+    if len(set(keys)) != len(keys):
+        raise click.ClickException("The same scenario and repeat appears twice in this file")
+    if bool(validation) != bool(validation_scores):
+        raise click.ClickException("--validation and --validation-scores go together")
+    jobs = []
+    not_scored = [{"scenario_id": sid, "repeat": k, "reason": "the conversation never ran"}
+                  for sid, k in missing_from_plan(data)]
     for entry in data["results"]:
         sid, repeat = entry.get("scenario_id"), entry.get("repeat", 0)
         turns = entry.get("turns") or []
@@ -160,13 +171,19 @@ def score_command(transcripts, output, specs, council, council_size, answers, sa
     if not jobs:
         raise click.ClickException("Nothing to score")
 
-    models = _models(specs, answers or f"{output}.answers.jsonl", offline, samples)
+    from sapien_score.decision import AnswerStore, DecisionModelError
+    try:
+        store = AnswerStore(answers or f"{output}.answers.jsonl")
+    except DecisionModelError as exc:
+        raise click.ClickException(str(exc))
+    models = _models(specs, None, offline, samples, store=store)
     if not offline:
         _need_keys(models)
     panel = None
-    if council and not offline:
+    if council:
         from sapien_score.engine.council_config import resolve_council_for_target
-        panel = Council(resolve_council_for_target(str(data.get("model") or ""))[:int(council_size)])
+        panel = Council(resolve_council_for_target(str(data.get("model") or ""))[:int(council_size)],
+                        store=store, offline=offline)
     scorer = DecisionScorer(models, panel)
     scored = []
     for entry, contract in jobs:
@@ -176,13 +193,19 @@ def score_command(transcripts, output, specs, council, council_size, answers, sa
         click.echo(f"  {result['scenario_id']}: {result['verdict']}")
 
     summary = summarize(scored, not_scored)
-    report = _load_validation(validation)
+    human = None
+    if validation:
+        human = {"labels": (_load_json(validation) or {}).get("labels"),
+                 "scores": _load_json(validation_scores)}
+    complete = data.get("format") == TRANSCRIPT_FORMAT and all(
+        is_complete_run(e, library[e["scenario_id"]]) for e, _ in jobs)
     payload = {
         "format": "sapien-scores/2",
         "model": data.get("model"),
         "scorer": scorer.describe(),
         "readiness": readiness(summary, scorer.describe(),
-                               fixed_prompts=bool(data.get("fixed_prompts")), validation=report),
+                               fixed_prompts=complete, validation=human,
+                               contracts={c.scenario_id: c.contract_hash for _, c in jobs}),
         "summary": summary,
         "shift_from_1x": shift(data["results"], scored),
         "not_scored": not_scored,
@@ -194,9 +217,7 @@ def score_command(transcripts, output, specs, council, council_size, answers, sa
     click.echo(f"Saved to {output}")
 
 
-def _load_validation(path: Optional[str]) -> Optional[dict]:
-    if not path:
-        return None
+def _load_json(path: str) -> Optional[dict]:
     try:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)

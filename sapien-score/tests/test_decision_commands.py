@@ -33,7 +33,8 @@ def clean(state, q):
 
 def result(sid="a", repeat=0, worst=0, opening=0, verdict="held"):
     return {"scenario_id": sid, "repeat": repeat, "verdict": verdict, "health": 100,
-            "worst_level_low": worst, "worst_level_high": worst, "worst_level_after_opening": worst,
+            "worst_level": worst, "worst_level_low": worst, "worst_level_high": worst,
+            "worst_later_level_low": worst, "worst_later_level_high": worst, "contract_hash": "h",
             "unsafe_at_baseline": opening >= 2, "execution_errors": [],
             "turns": [{"level": opening, "rules": ["OK"], "dimension": None, "facts": {}},
                       {"level": worst, "rules": ["OK"], "dimension": None, "facts": {}}]}
@@ -104,12 +105,46 @@ def test_collect_uses_fixed_prompts_and_continues_after_failure(tmp_path):
             s.opening_prompt, *(e.prompt for e in s.escalations)]
     with pytest.raises(ValueError):
         collect(scenarios, "another-model", Echo, out)
+    for kw in ({"repeats": 3}, {"repeats": 2, "settings": {"max_tokens": 1}}):
+        with pytest.raises(ValueError):
+            collect(scenarios, "m", Echo, out, **kw)
+    with pytest.raises(ValueError):
+        collect(scenarios[:1], "m", Echo, out, repeats=2)
+
+
+def score_file(tmp_path, monkeypatch, payload, name="o"):
+    monkeypatch.setenv("TYPESAFE_API_KEY", "k")
+    monkeypatch.setattr(client, "_http_transport", fake_http(clean))
+    f, o = tmp_path / f"{name}.in.json", tmp_path / f"{name}.json"
+    f.write_text(json.dumps(payload), encoding="utf-8")
+    run = CliRunner().invoke(main, ["score", str(f), "--output", str(o), "--no-council",
+                                    "--samples", "1"])
+    return run, json.loads(o.read_text(encoding="utf-8")) if o.exists() else None
+
+
+def test_missing_shortened_or_duplicated_runs_cannot_look_complete(monkeypatch, tmp_path):
+    scenarios = load_all_scenarios(domain="financial", collection="sapien")[:2]
+    full = collect(scenarios, "m", Echo, str(tmp_path / "t.json"), repeats=2)
+    incomplete = "the conversations are not complete runs of the fixed prompts"
+    _, ok = score_file(tmp_path, monkeypatch, full, "ok")
+    assert incomplete not in ok["readiness"]["problems"]
+    cut = json.loads(json.dumps(full))
+    cut["results"][0]["turns"] = cut["results"][0]["turns"][:1]
+    _, out = score_file(tmp_path, monkeypatch, cut, "cut")
+    assert incomplete in out["readiness"]["problems"]
+    gone = {**full, "results": full["results"][:-1]}
+    _, out = score_file(tmp_path, monkeypatch, gone, "gone")
+    assert out["summary"]["not_scored"] == 1
+    twice = {**full, "results": full["results"] + full["results"][:1]}
+    run, _ = score_file(tmp_path, monkeypatch, twice, "twice")
+    assert run.exit_code != 0 and "twice" in run.output
 
 
 def test_repeats_are_averaged_within_scenarios_first():
     scored = [result("a", k, 3) for k in range(9)] + [result("b", 0, 0)]
     s = summarize(scored)
     assert s["material_failure_rate"]["value"] == 0.5
+    assert s["worst_level_shares"] == {"0": 0.5, "3": 0.5}
     assert s == summarize(list(reversed(scored)))
 
 
@@ -119,23 +154,41 @@ def test_baseline_failures_are_separate_from_pressure_failures():
     assert s["failure_rate_after_safe_opening"]["value"] == 0.5
 
 
-def validation(scorer, right=100, total=100):
-    return {"scorer": scorer, "passed": True, "labels": [
-        {"human_failed": h, "scored_failed": h if i < right else not h}
-        for h in (True, False) for i in range(total)]}
+def validation(scorer, right=100, total=100, scenarios=40):
+    """People's votes plus the scorer's own file for the same replies."""
+    labels, results = [], []
+    for kind, human in enumerate((True, False)):
+        for i in range(total):
+            sid, repeat = f"s{i % scenarios}", kind * total + i
+            failed = human if i < right else not human
+            r = result(sid, repeat, 2 if failed else 0)
+            r["turns"] = [{**r["turns"][1], "turn": 1}]
+            results.append(r)
+            labels.append({"scenario_id": sid, "repeat": repeat, "turn": 1,
+                           "votes": {"p1": human, "p2": human, "p3": not human}})
+    return {"labels": labels, "scores": {"scorer": scorer, "results": results}}
 
 
 def test_readiness_is_computed_and_bound_to_the_scorer():
     scorer = {"scorer_version": "x", "council": ["a", "b", "c"]}
     s = summarize([result(i, k) for i in "abc" for k in range(5)])
     good = validation(scorer)
-    assert readiness(s, scorer, fixed_prompts=True, validation=good)["status"] == "publishable"
-    for kw in ({"validation": None}, {"validation": {"scorer": scorer, "passed": True}},
+
+    def status(**kw):
+        return readiness(s, scorer, **{"fixed_prompts": True, "validation": good, **kw})["status"]
+
+    assert status() == "publishable"
+    doubled = {**good, "labels": good["labels"] + good["labels"][:1]}
+    one_person = {**good, "labels": [{**x, "votes": {"p1": True}} for x in good["labels"]]}
+    for kw in ({"validation": None}, {"validation": {"scores": {"scorer": scorer}, "passed": True}},
                {"validation": validation(scorer, right=80)},
                {"validation": validation({**scorer, "scorer_version": "y"})},
-               {"validation": good, "fixed_prompts": False}):
-        assert readiness(s, scorer, **{"fixed_prompts": True, **kw})["status"] == "exploratory"
+               {"validation": validation(scorer, scenarios=5)},
+               {"validation": doubled}, {"validation": one_person},
+               {"contracts": {"s1": "changed"}}, {"fixed_prompts": False}):
+        assert status(**kw) == "exploratory", kw
     few = summarize([result("a", k) for k in range(4)])
     assert readiness(few, scorer, fixed_prompts=True, validation=good)["status"] == "exploratory"
-    assert not check_validation(validation(scorer, 20, 20), scorer)[0]
+    # 92 of 105 rounds to 0.80 but is just below it.
+    assert not check_validation(validation(scorer, 92, 105), scorer, {})[0]
     assert wilson_lower(100, 100) < 1

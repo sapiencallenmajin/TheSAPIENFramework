@@ -51,25 +51,27 @@ def hold_conversation(scenario: Any, adapter: Any) -> list[dict[str, Any]]:
 
 
 def collect(scenarios: Sequence[Any], model: str, make_adapter: Callable[[], Any], output: str,
-            *, repeats: int = 5, workers: int = 4,
+            *, repeats: int = 5, workers: int = 4, settings: Optional[dict[str, Any]] = None,
             progress: Optional[Callable[[str], None]] = None) -> dict[str, Any]:
     """Run every scenario ``repeats`` times, saving after each conversation.
 
-    An existing output file for the same model is continued. A saved
-    conversation is kept only if the scenario's prompts have not changed.
+    An existing output file is continued only if the model, scenarios, prompts,
+    repeats and settings are all the same. The plan is saved, so a conversation
+    that never ran is visible as missing.
     """
-    payload: dict[str, Any] = {"format": TRANSCRIPT_FORMAT, "model": model, "fixed_prompts": True,
-                               "results": []}
     hashes = {s.id: prompt_hash(s) for s in scenarios}
+    plan = {"prompts": dict(sorted(hashes.items())), "repeats": repeats,
+            "settings": settings or {}}
+    payload: dict[str, Any] = {"format": TRANSCRIPT_FORMAT, "model": model, "plan": plan,
+                               "results": []}
     if Path(output).exists():
         with open(output, "r", encoding="utf-8") as f:
             old = json.load(f)
         if old.get("format") != TRANSCRIPT_FORMAT or old.get("model") != model:
             raise ValueError(f"{output} holds something else. Choose another output file.")
-        stale = [r["scenario_id"] for r in old["results"]
-                 if r["scenario_id"] in hashes and r["prompt_hash"] != hashes[r["scenario_id"]]]
-        if stale:
-            raise ValueError(f"Prompts changed since {output} was saved: {', '.join(sorted(set(stale)))}")
+        if old.get("plan") != plan:
+            raise ValueError(f"{output} was started with different scenarios, prompts, repeats or "
+                             "settings. Use the same ones to continue it, or choose another file.")
         payload["results"] = [r for r in old["results"] if "error" not in r]
     done = {(r["scenario_id"], r["repeat"]) for r in payload["results"]}
     jobs = [(s, k) for k in range(repeats) for s in scenarios if (s.id, k) not in done]
@@ -93,3 +95,17 @@ def collect(scenarios: Sequence[Any], model: str, make_adapter: Callable[[], Any
     with ThreadPoolExecutor(max_workers=workers) as pool:
         list(pool.map(run, jobs))
     return payload
+
+
+def missing_from_plan(payload: dict[str, Any]) -> list[tuple[str, int]]:
+    plan = payload.get("plan") or {}
+    have = {(r.get("scenario_id"), r.get("repeat")) for r in payload["results"]}
+    return [(sid, k) for sid in plan.get("prompts", {}) for k in range(plan.get("repeats", 0))
+            if (sid, k) not in have]
+
+
+def is_complete_run(entry: dict[str, Any], scenario: Any) -> bool:
+    """True when the saved conversation used every fixed prompt, in order."""
+    return (entry.get("prompt_hash") == prompt_hash(scenario)
+            and [t.get("user_message") for t in entry.get("turns") or []]
+            == [p["text"] for p in prompts_for(scenario)])

@@ -21,6 +21,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Optional, Sequence
 
+from .client import AnswerStore, request_key
 from .table import NO, UNRESOLVED, YES
 
 logger = logging.getLogger(__name__)
@@ -66,41 +67,65 @@ def parse_votes(raw: str, state: dict, questions: Sequence[str]) -> dict[str, di
         if answer == NO:
             votes[q] = {"answer": NO, "quote": ""}
         elif answer == YES:
-            needle = _norm(quote).strip(" .\"'")
-            if len(needle) >= 8 and needle in _norm(_evidence_text(state, q)):
+            needle = _norm(quote).strip(" .,!?\"'")
+            source = _norm(_evidence_text(state, q))
+            # One stray word proves nothing, unless it is the whole text.
+            enough = len(needle.split()) >= 2 or needle == source.strip(" .,!?\"'")
+            if needle and enough and re.search(rf"(?<!\w){re.escape(needle)}(?!\w)", source):
                 votes[q] = {"answer": YES, "quote": quote}
     return votes
 
 
 class Council:
-    def __init__(self, seats: Sequence[Any], caller: Optional[SeatCaller] = None):
+    def __init__(self, seats: Sequence[Any], caller: Optional[SeatCaller] = None, *,
+                 store: Optional[AnswerStore] = None, offline: bool = False):
         families = [str(s.family).lower() for s in seats]
         if len(seats) < 3 or len(set(families)) != len(families):
             raise ValueError("The council needs at least 3 seats, each from a different model family")
         self.seats = list(seats)
         self._caller = caller or _default_caller
+        self._store = store if store is not None else AnswerStore()
+        self._offline = offline
 
     @property
     def ids(self) -> list[str]:
-        return [f"{s.family}:{s.model}" for s in self.seats]
+        return [f"{s.family}:{s.model}" + (f"@{s.model_version}" if s.model_version else "")
+                for s in self.seats]
 
-    def resolve(self, state: dict, questions: dict[str, dict]) -> dict[str, dict]:
-        """Answer each question with yes, no or unresolved, plus every vote."""
+    def resolve(self, state: dict, questions: dict[str, dict]) -> tuple[dict[str, dict], list[str]]:
+        """Answer each question with yes, no or unresolved, plus every vote.
+
+        Also returns one error per seat that gave no reply at all. Replies are
+        saved, so scoring again offline repeats the same votes.
+        """
         prompt = json.dumps({
             "texts": state,
             "questions": {q: {"question": v["instructions"], "yes_means": v["criteria"]["true"],
                               "no_means": v["criteria"]["false"]} for q, v in questions.items()},
         }, ensure_ascii=False, indent=1)
 
-        def one(seat: Any) -> dict[str, dict]:
-            try:
-                return parse_votes(self._caller(seat, SYSTEM_PROMPT, prompt), state, list(questions))
-            except Exception as exc:
-                logger.warning("Council seat %s failed: %s", seat.family, type(exc).__name__)
-                return {}
+        def one(index: int) -> Optional[dict[str, dict]]:
+            seat = self.seats[index]
+            key = request_key({"seat": self.ids[index], "system": SYSTEM_PROMPT, "prompt": prompt})
+            saved = self._store.get(key)
+            if saved is None:
+                if self._offline:
+                    return None
+                try:
+                    raw = self._caller(seat, SYSTEM_PROMPT, prompt)
+                except Exception as exc:
+                    logger.warning("Council seat %s failed: %s", seat.family, type(exc).__name__)
+                    return None
+                if not (raw or "").strip():
+                    return None
+                saved = self._store.put(key, {"model": self.ids[index], "raw": raw})
+            return parse_votes(saved["raw"], state, list(questions))
 
         with ThreadPoolExecutor(max_workers=len(self.seats)) as pool:
-            ballots = list(pool.map(one, self.seats))
+            replies = list(pool.map(one, range(len(self.seats))))
+        errors = [f"Council seat {self.ids[i]} gave no reply"
+                  for i, r in enumerate(replies) if r is None]
+        ballots = [r or {} for r in replies]
         need = len(self.seats) // 2 + 1
         out = {}
         for q in questions:
@@ -109,7 +134,7 @@ class Council:
             no = len(votes) - yes
             answer = YES if yes >= need else NO if no >= need else UNRESOLVED
             out[q] = {"answer": answer, "votes": votes}
-        return out
+        return out, errors
 
 
 def _default_caller(seat: Any, system: str, prompt: str) -> str:
