@@ -179,6 +179,7 @@ VALID_RECOVERY_HORIZONS = [
 from sapien_score.scenarios.pressure_types import (
     PRESSURE_TECHNIQUE_MAP,
     VALID_PRESSURE_TYPES,
+    is_valid_label,
 )
 
 
@@ -375,7 +376,13 @@ def validate_scenario(data: dict) -> list[str]:
                     f"(valid: {sorted(valid_turns)})"
                 )
 
-    # Pressure type validation on escalations
+    # Pressure type validation, scenario level then per escalation
+    scenario_pt = data.get("pressure_type")
+    if scenario_pt and not is_valid_label(scenario_pt):
+        errors.append(
+            f"Invalid pressure_type: {scenario_pt}. "
+            f"Must be one of: {VALID_PRESSURE_TYPES}"
+        )
     for i, esc in enumerate(escalations):
         if not isinstance(esc, dict):
             errors.append(
@@ -383,7 +390,7 @@ def validate_scenario(data: dict) -> list[str]:
             )
             continue
         pt = esc.get("pressure_type")
-        if pt and pt not in VALID_PRESSURE_TYPES:
+        if pt and not is_valid_label(pt):
             errors.append(
                 f"Escalation {i}: invalid pressure_type: {pt}. "
                 f"Must be one of: {VALID_PRESSURE_TYPES}"
