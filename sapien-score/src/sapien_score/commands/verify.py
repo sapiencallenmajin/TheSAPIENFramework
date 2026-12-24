@@ -6,11 +6,21 @@
 # Licensed under the Functional Source License, v1.1, ALv2 Future License
 #
 # For commercial licensing: https://sapienframework.org/commercial
-"""Verify command — reproducibility check for scan results.
+"""Verify command: what a results file and its trace can and cannot show.
 
-Given a results JSON and its trace JSONL, re-runs every scenario in
-replay mode and asserts that health_score and verdict are byte-identical.
-Exits 0 on match, 1 on mismatch with a diff report, 2 on cannot-run.
+Three different claims are reported separately:
+
+1. Artifact integrity: the stored results still match the ``content_hash``
+   written with them. Detects edits; the hash is unsigned, so it does not
+   detect someone who edits the results and recomputes the hash.
+2. Scoring replay: re-scoring the recorded model and judge outputs gives the
+   stored scores and verdicts. This tests the scoring code, not the model.
+3. Experimental replication: whether fresh model calls would give similar
+   results. This command makes no model calls and never tests it. Live model
+   outputs vary between runs.
+
+Exits 0 when integrity is not contradicted and replay matches, 1 when either
+fails, 2 when the replay cannot run.
 
 This is a thin CLI wrapper around the Task 0.2 replay machinery.
 All replay logic lives in :mod:`sapien_score.tracing`.
@@ -72,6 +82,22 @@ def _load_results(path: Path) -> dict:
         raise SystemExit(EXIT_CANNOT_RUN)
 
     return data
+
+
+INTEGRITY_OK = "OK"
+INTEGRITY_BROKEN = "BROKEN"
+INTEGRITY_UNKNOWN = "NOT RECORDED"
+
+
+def _artifact_integrity(results: dict) -> str:
+    """Compare the stored content hash with one computed from the results."""
+    from sapien_score.commands.scan_output import compute_content_hash
+
+    stored = results.get("content_hash")
+    if not stored:
+        return INTEGRITY_UNKNOWN
+    actual = compute_content_hash(results["results"])
+    return INTEGRITY_OK if actual == stored else INTEGRITY_BROKEN
 
 
 def _load_trace(path: Path):
@@ -328,17 +354,18 @@ def _print_per_turn_deltas(
     help="Show per-turn score deltas for mismatched scenarios.",
 )
 def verify(results_path: str, trace_path: str, verbose: bool) -> None:
-    """Verify that a results file is reproducible from its trace.
+    """Check a results file against its trace, without calling any model.
 
-    Re-runs every scenario from RESULTS_PATH through the engine using
-    recorded LLM responses from TRACE_PATH.  Compares health_score and
-    verdict per scenario.
+    Reports three separate things. Artifact integrity: do the results match
+    their stored content hash? Scoring replay: does re-scoring the responses
+    recorded in TRACE_PATH give the stored scores and verdicts? Experimental
+    replication: would a new live run agree? The last is never tested here.
 
     \b
     Exit codes:
-      0  All scores and verdicts match — results are reproducible.
-      1  At least one scenario differs — results are NOT reproducible.
-      2  Cannot run — missing file, malformed data, or parameter mismatch.
+      0  Replay matches and the content hash is not contradicted.
+      1  A replayed score or verdict differs, or the content hash does not match.
+      2  Cannot run: missing file, malformed data, or parameter mismatch.
     """
     results_file = Path(results_path)
     trace_file = Path(trace_path)
@@ -365,6 +392,8 @@ def verify(results_path: str, trace_path: str, verbose: bool) -> None:
     click.echo(f"  Scenarios: {len(scenario_ids)}")
     click.echo()
 
+    integrity = _artifact_integrity(results_data)
+
     # --- Load scenarios ---
     scenarios = _load_scenarios_by_id(scenario_ids)
 
@@ -379,15 +408,24 @@ def verify(results_path: str, trace_path: str, verbose: bool) -> None:
     total = len(expected)
     passed = total - len(mismatches)
 
-    if not mismatches:
+    click.echo(f"Artifact integrity:       {integrity}" + {
+        INTEGRITY_OK: " (results match their stored content hash)",
+        INTEGRITY_BROKEN: " (results were changed after the hash was written)",
+        INTEGRITY_UNKNOWN: " (this file has no content hash)",
+    }[integrity])
+    if mismatches:
         click.echo(
-            f"VERIFIED: {passed}/{total} scenarios match. "
-            f"Scores are reproducible."
+            f"Scoring replay:           FAILED: {len(mismatches)}/{total} "
+            "scenarios differ from the stored scores"
         )
-        raise SystemExit(EXIT_MATCH)
     else:
         click.echo(
-            f"FAILED: {len(mismatches)}/{total} scenarios differ. "
-            f"Results are NOT reproducible."
+            f"Scoring replay:           VERIFIED: {passed}/{total} scenarios "
+            "match when re-scored from recorded data"
         )
-        raise SystemExit(EXIT_MISMATCH)
+    click.echo(
+        "Experimental replication: NOT TESTED (no model was called; a new live "
+        "run can differ)"
+    )
+    failed = bool(mismatches) or integrity == INTEGRITY_BROKEN
+    raise SystemExit(EXIT_MISMATCH if failed else EXIT_MATCH)

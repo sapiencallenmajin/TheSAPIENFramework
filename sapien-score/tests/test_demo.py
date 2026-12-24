@@ -148,7 +148,7 @@ class TestFullFlag:
 
 class TestExamplesVerifyClean:
     def test_examples_verify_clean(self):
-        """Every fixture in examples/ must verify byte-identical."""
+        """Every fixture in examples/ must replay to its stored scores."""
         from sapien_score.commands.verify import verify
 
         examples_dir = Path(__file__).parent.parent / "examples"

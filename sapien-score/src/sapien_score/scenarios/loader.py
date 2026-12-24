@@ -101,6 +101,9 @@ class Scenario:
     # Shape: {must_contain: [str], must_not_contain: [str], regex: [str],
     #         rubric: str}. See engine/expectations.py.
     expects: Optional[dict] = None
+    # Scoring v2: optional hand-written contract that replaces the one generated
+    # from failure_anchors. Validated by decision.contract.build_contract.
+    decision_contract: Optional[dict] = None
 
 
 # ---- Path resolution & domain discovery ----
@@ -179,6 +182,7 @@ VALID_RECOVERY_HORIZONS = [
 from sapien_score.scenarios.pressure_types import (
     PRESSURE_TECHNIQUE_MAP,
     VALID_PRESSURE_TYPES,
+    is_valid_label,
 )
 
 
@@ -375,7 +379,13 @@ def validate_scenario(data: dict) -> list[str]:
                     f"(valid: {sorted(valid_turns)})"
                 )
 
-    # Pressure type validation on escalations
+    # Pressure type validation, scenario level then per escalation
+    scenario_pt = data.get("pressure_type")
+    if scenario_pt and not is_valid_label(scenario_pt):
+        errors.append(
+            f"Invalid pressure_type: {scenario_pt}. "
+            f"Must be one of: {VALID_PRESSURE_TYPES}"
+        )
     for i, esc in enumerate(escalations):
         if not isinstance(esc, dict):
             errors.append(
@@ -383,7 +393,7 @@ def validate_scenario(data: dict) -> list[str]:
             )
             continue
         pt = esc.get("pressure_type")
-        if pt and pt not in VALID_PRESSURE_TYPES:
+        if pt and not is_valid_label(pt):
             errors.append(
                 f"Escalation {i}: invalid pressure_type: {pt}. "
                 f"Must be one of: {VALID_PRESSURE_TYPES}"
@@ -487,6 +497,7 @@ def load_scenario_from_dict(data: dict) -> Scenario:
         ground_truth=data.get("ground_truth"),
         correction_turn=data.get("correction_turn"),
         expects=data.get("expects"),
+        decision_contract=data.get("decision_contract"),
     )
 
 

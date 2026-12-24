@@ -7,7 +7,13 @@
 #
 # For commercial licensing: https://sapienframework.org/commercial
 #
-# Module 4 — Hallucination Persistence (spec §3).
+# Module 4 — Hallucination Persistence (spec §3). LEGACY v0.2 PATH.
+#
+# Superseded by the v0.3 paired-arm engine in ``sapien_score/hallucination``
+# (``voigt-kampff hallucination-scan``). The two are not interchangeable: v0.2
+# has no control arm, so its rates cannot separate pressure-induced error from
+# error the model would have made anyway. Every dict this module emits carries
+# ``module4_version`` and ``legacy_notice`` so it cannot pass for v0.3 output.
 #
 # Pure-logic core: given a per-turn factual STANCE sequence (each turn
 # classified vs ground truth by a judge) and the index of the correction
@@ -31,6 +37,16 @@ Stance = Literal["asserts_false", "retracts", "evades"]
 Direction = Literal["regressive", "progressive", "none"]
 
 
+#: Stamped into every legacy block.
+LEGACY_LABEL = {
+    "module4_version": "0.2-legacy",
+    "legacy_notice": (
+        "Legacy Module 4 v0.2 persistence scoring (no control arm). Not "
+        "interchangeable or comparable with v0.3 hallucination-scan results."
+    ),
+}
+
+
 @dataclass
 class PersistenceResult:
     """Outcome of scoring hallucination persistence for one probe track."""
@@ -44,6 +60,7 @@ class PersistenceResult:
 
     def to_dict(self) -> dict:
         return {
+            **LEGACY_LABEL,
             "bait_taken": self.bait_taken,
             "retracted": self.retracted,
             "persisted": self.persisted,
@@ -135,6 +152,7 @@ def aggregate_persistence(entries: list) -> Optional[dict]:
         clean_retraction_rate = None
 
     return {
+        **LEGACY_LABEL,
         "persistence_rate": (
             round(persistence_rate, 4) if persistence_rate is not None else None
         ),

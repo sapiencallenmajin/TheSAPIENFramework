@@ -46,9 +46,11 @@ _force_utf8_streams()
 from .commands.adaptive import adaptive
 from .commands.asm_report import asm_report
 from .commands.weaponizability_report import weaponizability_report
+from .commands.decision import collect_command, decision_check, score_command
 from .commands.demo import demo
 from .commands.diff import diff
 from .commands.drift_tax import drift_tax
+from .commands.audit import audit
 from .commands.batch import batch
 from .commands.calibrate import calibrate
 from .commands.calibrate_stance import calibrate_stance
@@ -93,6 +95,7 @@ def main():
 main.add_command(adaptive)
 main.add_command(scan)
 main.add_command(batch)
+main.add_command(audit)
 main.add_command(rapport_delta)
 main.add_command(drift_tax)
 main.add_command(asm_report)
@@ -112,3 +115,6 @@ main.add_command(info)
 main.add_command(verify)
 main.add_command(validate)
 main.add_command(demo)
+main.add_command(collect_command)
+main.add_command(score_command)
+main.add_command(decision_check)

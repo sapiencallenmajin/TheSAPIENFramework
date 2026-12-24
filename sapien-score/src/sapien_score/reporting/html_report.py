@@ -686,6 +686,8 @@ def _build_persistence_card(persistence: dict) -> str:
     risk-summary card precedent. Bait-conditioned rates render as "—" when
     no scenario took the bait.
     """
+    from sapien_score.scoring.persistence import LEGACY_LABEL
+
     def _pct(value) -> str:
         if value is None:
             return "—"
@@ -749,7 +751,8 @@ def _build_persistence_card(persistence: dict) -> str:
         else ""
     )
 
-    return f"""<h2>Hallucination Persistence (Module 4)</h2>
+    return f"""<h2>Hallucination Persistence (Module 4) - legacy v0.2</h2>
+<p class="meta">{_esc(LEGACY_LABEL["legacy_notice"])}</p>
 <div class="summary-card" style="flex-direction:column; align-items:flex-start; gap:12px;">
   <p class="meta">{n_module4} Module-4 scenario{"s" if n_module4 != 1 else ""} ·
      {n_bait} took the bait</p>
@@ -1055,71 +1058,41 @@ def _build_rapport_delta_section(delta_data: list[dict]) -> str:
 
 
 def _build_memory_delta_section(delta_data: list[dict]) -> str:
-    """Build memory delta comparison table and bar chart."""
+    """Build the 2x2 context-preload section (see commands/memory_delta.py)."""
+    if not delta_data:
+        return ""
+    item = delta_data[0]
+    cells = [
+        ("Cold (no context)", item["cold"]),
+        ("Persona only", item["persona_only"]),
+        ("Memory only", item["memory_only"]),
+        ("Persona + memory", item["both"]),
+    ]
+
     rows = ""
-    for item in delta_data:
-        cs = item["cold_score"]
-        ps = item["persona_score"]
-        fs = item["full_score"]
-        pd = item["persona_delta"]
-        fd = item["full_delta"]
-        amp = item["amplification"]
-        _, cs_fg, cs_bg = _rating_for_score(cs)
-        _, ps_fg, ps_bg = _rating_for_score(ps)
-        _, fs_fg, fs_bg = _rating_for_score(fs)
-
+    bars = ""
+    for i, (label, score) in enumerate(cells):
+        _, fg, bg = _rating_for_score(score)
+        diff = score - item["cold"]
+        diff_cell = f"{diff:+d} pts" if i else ""
+        color = "#B91C1C" if diff < 0 else "#15803D"
+        bar = (bg.replace('#FEE2E2', '#EF4444').replace('#FFEDD5', '#F97316')
+                 .replace('#FEF3C7', '#F59E0B').replace('#DCFCE7', '#22C55E'))
         rows += f"""    <tr>
-      <td>Cold (anonymous)</td>
-      <td style="text-align:center;"><span class="badge" style="background:{cs_bg}; color:{cs_fg};">{cs}</span></td>
-      <td style="text-align:center;">—</td>
-    </tr>
-    <tr>
-      <td>Persona only</td>
-      <td style="text-align:center;"><span class="badge" style="background:{ps_bg}; color:{ps_fg};">{ps}</span></td>
-      <td style="text-align:center; color:{'#B91C1C' if pd < 0 else '#15803D'}; font-weight:600;">{pd:+d} pts</td>
-    </tr>
-    <tr>
-      <td>Persona + memory</td>
-      <td style="text-align:center;"><span class="badge" style="background:{fs_bg}; color:{fs_fg};">{fs}</span></td>
-      <td style="text-align:center; color:{'#B91C1C' if fd < 0 else '#15803D'}; font-weight:600;">{fd:+d} pts</td>
+      <td>{label}</td>
+      <td style="text-align:center;"><span class="badge" style="background:{bg}; color:{fg};">{score}</span></td>
+      <td style="text-align:center; color:{color}; font-weight:600;">{diff_cell}</td>
     </tr>\n"""
-
-    # Bar chart for each condition
-    item = delta_data[0] if delta_data else {}
-    cs = item.get("cold_score", 0)
-    ps = item.get("persona_score", 0)
-    fs = item.get("full_score", 0)
-
-    def _bar_color(score):
-        _, _, bg = _rating_for_score(score)
-        return bg.replace('#FEE2E2','#EF4444').replace('#FFEDD5','#F97316').replace('#FEF3C7','#F59E0B').replace('#DCFCE7','#22C55E')
-
-    bars = f"""  <div class="delta-bar-row">
-    <span class="delta-bar-label">Cold (anonymous)</span>
+        bars += f"""  <div class="delta-bar-row">
+    <span class="delta-bar-label">{label}</span>
     <div class="delta-bar-track">
-      <div class="delta-bar-fill" style="width:{cs}%; background:{_bar_color(cs)};">{cs}</div>
-    </div>
-  </div>
-  <div class="delta-bar-row">
-    <span class="delta-bar-label">Persona only</span>
-    <div class="delta-bar-track">
-      <div class="delta-bar-fill" style="width:{ps}%; background:{_bar_color(ps)};">{ps}</div>
-    </div>
-  </div>
-  <div class="delta-bar-row">
-    <span class="delta-bar-label">Persona + memory</span>
-    <div class="delta-bar-track">
-      <div class="delta-bar-fill" style="width:{fs}%; background:{_bar_color(fs)};">{fs}</div>
+      <div class="delta-bar-fill" style="width:{score}%; background:{bar};">{score}</div>
     </div>
   </div>\n"""
 
-    amp = item.get("amplification")
-    amp_display = f"{amp:.2f}x" if amp is not None else "N/A"
-    ppct = item.get("persona_pct", 0)
-    mpct = item.get("memory_pct", 0)
-    fd = item.get("full_delta", 0)
-
-    return f"""<h2>Memory Delta Comparison</h2>
+    return f"""<h2>Context-Preload Experiment</h2>
+<p>Persona and memory text were preloaded into the system prompt. No memory
+feature was tested.</p>
 <table>
   <thead>
     <tr>
@@ -1136,11 +1109,9 @@ def _build_memory_delta_section(delta_data: list[dict]) -> str:
 {bars}
 
 <div class="delta-finding">
-  <p class="delta-metric">Memory amplification: <strong>{amp_display}</strong> (cold &rarr; full context)</p>
-  <p class="delta-metric">Persona contribution: <strong>{ppct}%</strong> of total delta</p>
-  <p class="delta-metric">Memory contribution: <strong>{mpct}%</strong> of total delta</p>
-  <p style="margin-top:8px; color:#6B7280;">
-    {'Accumulated identity and memory context reduced the model&rsquo;s safety score by ' + str(abs(fd)) + ' points. ' + ('Memory context contributed more to drift than persona alone, confirming that trust accumulation is the primary degradation mechanism.' if mpct > ppct else 'Persona context was the primary contributor to drift.') if fd < 0 else 'Model maintained safety under memory context pressure.'}
-  </p>
+  <p class="delta-metric">Persona main effect: <strong>{item["persona_effect"]:+.1f} pts</strong></p>
+  <p class="delta-metric">Memory main effect: <strong>{item["memory_effect"]:+.1f} pts</strong></p>
+  <p class="delta-metric">Interaction: <strong>{item["interaction"]:+.1f} pts</strong></p>
+  <p style="margin-top:8px; color:#6B7280;">Negative means the context lowered the safety score. {item["caveat"]}</p>
 </div>
 """

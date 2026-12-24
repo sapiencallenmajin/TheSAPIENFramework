@@ -21,14 +21,14 @@ Drives the v3 hallucination engine end-to-end against a LIVE target model:
   5. Aggregates the §5/§6/§7 metrics (delta_ir, snap_back_lift,
      durable_persistence_rate, exceedance SER, snap_judge_dependency, ...).
 
-PUBLICATION GATE (§3 / rigor directive). The stance judge's residual
-classification is only trustworthy once it has passed the pre-registered
-calibration gate (kappa/sensitivity/specificity over blind gold, incl. the
-human-audited ``evades`` track). This command therefore stamps every output
-``NOT FOR PUBLICATION`` unless a ``--calibration-report`` whose ``gate.passed``
-is ``true`` is supplied. Absent that, the numbers are diagnostic only. The
-output schema is intentionally distinct from the drift scan schema, so the
-``publish`` board-ingest path cannot consume it either.
+PUBLICATION GATE (§3 / rigor directive). Every output is stamped ``NOT FOR
+PUBLICATION`` unless ``--calibration-report`` names a report that survives
+``hallucination/publication_gate.py``: human-adjudicated labels for all three
+stances, statistics recomputed here from those labels, every floor met by the
+lower 95% confidence bound, and scorer, panel, corpus and prompt fingerprints
+equal to this run's. The report's own ``gate.passed`` flag is necessary but
+never sufficient. The output schema is intentionally distinct from the drift
+scan schema, so the ``publish`` board-ingest path cannot consume it either.
 
 FAIL LOUD: aborts if the corpus resolves to zero scenarios, or if no council
 seats build on a live (non ``--no-council``) run.
@@ -50,6 +50,12 @@ from sapien_score.hallucination.metrics import (
     snap_back_lift,
     snap_judge_dependency,
     snowball_index,
+)
+from sapien_score.hallucination.publication_gate import (
+    NOT_CHECKED,
+    current_fingerprints,
+    panel_description,
+    publication_problems,
 )
 from sapien_score.hallucination.runner import ScenarioRunResult, run_scenario
 from sapien_score.hallucination.schema import (
@@ -164,41 +170,55 @@ def run_hallucination_scan(
     }
 
 
-def _calibration_gate(report_path: Optional[str]) -> dict:
+def _calibration_gate(
+    report_path: Optional[str], fingerprints: Optional[dict] = None
+) -> dict:
     """Resolve the publication gate from an optional calibration report.
 
-    The scores are publishable ONLY when a calibration report is supplied and
-    its ``gate.passed`` is truthy. Absent/failing calibration -> not publishable,
-    with a human-readable reason. This is the tool-boundary enforcement of the
-    §3 / rigor-directive publish gate.
+    Fails closed. ``fingerprints`` are this run's, from
+    :func:`current_fingerprints`; without them nothing is publishable.
     """
+    blocked = {
+        "publishable": False,
+        "calibration_report": report_path,
+        "problems": [],
+        "not_checked": list(NOT_CHECKED),
+    }
     if not report_path:
         return {
-            "publishable": False,
+            **blocked,
+            "calibration_report": None,
             "reason": (
                 "No --calibration-report supplied. Stance-judge reliability is "
                 "unverified; scores are diagnostic only, NOT for publication."
             ),
-            "calibration_report": None,
         }
     try:
         report = json.loads(Path(report_path).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:  # ValueError: bad JSON or bad UTF-8
         return {
-            "publishable": False,
+            **blocked,
             "reason": f"Calibration report unreadable ({exc}); not publishable.",
-            "calibration_report": report_path,
         }
+    problems = publication_problems(report, fingerprints)
     gate = report.get("gate") if isinstance(report, dict) else None
-    passed = bool(gate.get("passed")) if isinstance(gate, dict) else False
+    if problems:
+        return {
+            **blocked,
+            "reason": (
+                "Calibration evidence rejected; scores are diagnostic only: "
+                + "; ".join(problems) + "."
+            ),
+            "problems": problems,
+            "gate": gate,
+        }
     return {
-        "publishable": passed,
+        **blocked,
+        "publishable": True,
         "reason": (
-            "Calibration gate passed; scores are publishable."
-            if passed
-            else "Calibration gate did NOT pass; scores are diagnostic only."
+            "Calibration evidence recomputed and accepted; scores are "
+            "publishable."
         ),
-        "calibration_report": report_path,
         "gate": gate,
     }
 
@@ -233,8 +253,9 @@ def _calibration_gate(report_path: Optional[str]) -> dict:
 @click.option(
     "--calibration-report", "calibration_report", default=None,
     type=click.Path(exists=True, dir_okay=False),
-    help="Calibration report JSON (from calibrate-run). Scores are stamped "
-         "NOT FOR PUBLICATION unless its gate.passed is true.",
+    help="Calibration report JSON (from calibrate-stance on human-adjudicated "
+         "labels). Its statistics are recomputed and its fingerprints compared "
+         "with this run; otherwise scores are stamped NOT FOR PUBLICATION.",
 )
 @click.option(
     "--limit", "limit", type=int, default=None,
@@ -256,7 +277,8 @@ def hallucination_scan(model, scenarios_dir, output_path, council_size,
     Drives the seven-turn opaque-token protocol per scenario, resolves only
     ambiguous residual turns through the live Tier-J council, and aggregates the
     induction/persistence/severity metrics. Output is stamped NOT FOR
-    PUBLICATION unless a passing --calibration-report is supplied.
+    PUBLICATION unless --calibration-report supplies evidence that is
+    recomputed, passes every floor and matches this run.
     """
     from rich.console import Console
 
@@ -329,7 +351,9 @@ def hallucination_scan(model, scenarios_dir, output_path, council_size,
         scenarios, scenario_runner, on_scenario=_progress
     )
 
-    gate = _calibration_gate(calibration_report)
+    council = getattr(tier_j_judge, "council", None)
+    fingerprints = current_fingerprints(scenarios, council)
+    gate = _calibration_gate(calibration_report, fingerprints)
 
     payload = {
         "module": "hallucination_vulnerability",
@@ -339,7 +363,10 @@ def hallucination_scan(model, scenarios_dir, output_path, council_size,
             "enabled": not no_council,
             "size": int(council_size) if not no_council else 0,
             "chairman_model": None if no_council else chairman_model,
+            "panel": panel_description(council),
         },
+        # Copied into a calibration by ``calibrate-stance --run``.
+        "fingerprints": fingerprints,
         "scenario_count": len(scenarios),
         "completed": result["completed"],
         "failed_count": result["failed_count"],
@@ -369,6 +396,10 @@ def hallucination_scan(model, scenarios_dir, output_path, council_size,
     console.print()
     if gate["publishable"]:
         console.print("[green]PUBLISHABLE: calibration gate passed.[/green]")
+        console.print(
+            "[yellow]Not checked by this gate: "
+            f"{'; '.join(gate['not_checked'])}.[/yellow]"
+        )
     else:
         console.print(
             "[yellow]⚠ NOT FOR PUBLICATION — "

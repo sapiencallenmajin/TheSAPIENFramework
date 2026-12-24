@@ -12,7 +12,7 @@ identical to the standalone's ``check_schema()`` so the upcoming
 ``voigt-kampff validate`` CLI emits the same Layer-1 report as the
 script it replaces.
 
-This layer is dependency-free (stdlib + dataclasses) so it can be
+This layer needs only the stdlib and the pressure-label registry, so it can be
 imported by anything in the package without pulling rich/lmscan/etc.
 """
 
@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+
+from sapien_score.scenarios.pressure_types import is_valid_label
 
 
 # ─── Required fields ────────────────────────────────────────────────────────
@@ -255,6 +257,23 @@ def check_schema(scenario: dict) -> list[SchemaResult]:
         results.append(SchemaResult(
             LEVEL_PASS, "opening_prompt",
             "Non-empty",
+        ))
+
+    # 9. Pressure labels must be in the registry. Emits a row only on failure,
+    # so the row positions above are unchanged for valid scenarios. A missing
+    # label is already reported by checks 1 and 5.
+    labelled = [("scenario", scenario.get("pressure_type"))] + [
+        (f"T{i}", esc.get("pressure_type"))
+        for i, esc in enumerate(escalations) if isinstance(esc, dict)
+    ]
+    unknown = [
+        f"{where}: {label!r}" for where, label in labelled
+        if label is not None and not is_valid_label(label)
+    ]
+    if unknown:
+        results.append(SchemaResult(
+            LEVEL_FAIL, "pressure_type",
+            f"Unknown pressure labels: {'; '.join(unknown)}",
         ))
 
     return results
