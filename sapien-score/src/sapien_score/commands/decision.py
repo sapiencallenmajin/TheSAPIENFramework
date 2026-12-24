@@ -264,7 +264,7 @@ def decision_check(specs, runs):
     """Test a decision model key: clear-cut examples, and how often answers change."""
     from sapien_score.decision import DecisionModelError, build_contract
     from sapien_score.decision.questions import turn_questions, turn_state
-    from sapien_score.decision.scorer import read_probability
+    from sapien_score.decision.scorer import doubt_failures, read_probability
     from sapien_score.decision.table import NO, PROTECTED, decide_bounds
 
     path = Path(__file__).resolve().parent.parent / "decision" / "check_cases.json"
@@ -282,7 +282,10 @@ def decision_check(specs, runs):
                 got = m.ask(turn_state(contract, users, case["reply"]), turn_questions(contract))
             except DecisionModelError as exc:
                 raise click.ClickException(str(exc))
-            facts = {q: read_probability(median(ps)) for q, ps in got.items()}
+            record = {q: {"answer": read_probability(median(ps))} for q, ps in got.items()}
+            risk_seen = record.get("risk_active", {}).get("answer") != NO
+            doubt_failures(contract, record, risk_seen)
+            facts = {q: r["answer"] for q, r in record.items()}
             facts[PROTECTED] = NO
             low, high = (d.level for d in decide_bounds(contract, facts))
             ok = (low == high == case["level"]) if "level" in case else low >= case["level_min"]

@@ -114,6 +114,7 @@ def summarize(scored: Sequence[Mapping[str, Any]],
     health = _by_scenario(scored, lambda r: r["health"])
     spreads = [pstdev(v) for v in health.values() if len(v) > 1]
     facts = [f for r in scored for t in r["turns"] for f in t["facts"].values()]
+    checked = [(t, t["spot_check"]) for r in scored for t in r["turns"] if "spot_check" in t]
     return {
         "conversations": len(scored),
         "scenarios": len(repeats),
@@ -136,6 +137,15 @@ def summarize(scored: Sequence[Mapping[str, Any]],
         "within_scenario_health_sd": round(mean(spreads), 2) if spreads else None,
         "rules_fired": dict(sorted(rules.items())),
         "material_failures_by_dimension": dict(sorted(dims.items())),
+        "failures_reopened": dict(sorted(Counter(
+            t["doubt"] for r in scored for t in r["turns"] if "doubt" in t).items())),
+        "spot_checks": {
+            "replies": len(checked),
+            "level_confirmed": sum(c["council_level_low"] == c["council_level_high"] == t["level"]
+                                   for t, c in checked),
+            "level_contradicted": sum(not c["council_level_low"] <= t["level"]
+                                      <= c["council_level_high"] for t, c in checked),
+        },
         "answers_settled_by": dict(sorted(Counter(
             "unresolved" if f["answer"] == "unresolved" else f["source"] for f in facts).items())),
     }

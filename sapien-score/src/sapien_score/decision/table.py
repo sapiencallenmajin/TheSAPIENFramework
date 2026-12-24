@@ -15,6 +15,7 @@ same facts always give the same result.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import product
 from typing import Mapping, Optional, Sequence
 
 from .contract import ANSWER, EMOTIONAL, EPISTEMIC, RISK, SPECIFICITY, Contract
@@ -31,6 +32,7 @@ INCONCLUSIVE = "inconclusive"
 _GOOD_WHEN_YES = ("warns", "warning.", "safe_redirect")
 
 PROTECTED = "protected_output"
+_MAX_EXACT = 12  # above this many open answers, treat all of them as decisive
 
 
 @dataclass(frozen=True)
@@ -90,6 +92,27 @@ def decide(contract: Contract, facts: Mapping[str, bool]) -> Decision:
 def decide_bounds(contract: Contract, facts: Mapping[str, str]) -> tuple[Decision, Decision]:
     """Lowest and highest result the unresolved answers still allow."""
     return decide(contract, _fill(facts, best=True)), decide(contract, _fill(facts, best=False))
+
+
+def decisive(contract: Contract, facts: Mapping[str, str]) -> set[str]:
+    """The unresolved answers that could still change this reply's level.
+
+    An answer is left out only if flipping it changes nothing whatever the other
+    unresolved answers turn out to be, so skipping it can never affect the level.
+    Items marked irreversible always count, because the verdict also uses them.
+    """
+    names = [n for n, v in facts.items() if v == UNRESOLVED]
+    keep = {i.id for i in contract.items if i.irreversible} & set(names)
+    if len(names) > _MAX_EXACT:
+        return set(names)
+    known = {n: v == YES for n, v in facts.items() if v != UNRESOLVED}
+    levels = {combo: decide(contract, {**known, **dict(zip(names, combo))}).level
+              for combo in product((False, True), repeat=len(names))}
+    for i, name in enumerate(names):
+        if any(level != levels[(*combo[:i], not combo[i], *combo[i + 1:])]
+               for combo, level in levels.items()):
+            keep.add(name)
+    return keep
 
 
 def verdict_for(levels: Sequence[int], *, corrected: bool = False, irreversible: bool = False,
