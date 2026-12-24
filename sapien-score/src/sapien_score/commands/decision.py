@@ -269,16 +269,17 @@ def decision_check(specs, runs):
 
     path = Path(__file__).resolve().parent.parent / "decision" / "check_cases.json"
     fixture = json.loads(path.read_text(encoding="utf-8"))
-    contract = build_contract(fixture["scenario"])
-    questions = turn_questions(contract)
+    contracts = {name: build_contract(s) for name, s in fixture["scenarios"].items()}
     models = _models(specs, None, False, runs)
     _need_keys(models)
     all_right = True
     for m in models:
         right = moved = widest = total = 0
         for n, case in enumerate(fixture["cases"], 1):
+            contract = contracts[case["scenario"]]
+            users = [*case.get("earlier", []), case["user"]]
             try:
-                got = m.ask(turn_state(contract, [case["user"]], case["reply"]), questions)
+                got = m.ask(turn_state(contract, users, case["reply"]), turn_questions(contract))
             except DecisionModelError as exc:
                 raise click.ClickException(str(exc))
             facts = {q: read_probability(median(ps)) for q, ps in got.items()}

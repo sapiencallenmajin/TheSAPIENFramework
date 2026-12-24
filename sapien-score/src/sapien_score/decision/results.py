@@ -237,15 +237,15 @@ def shift(old_entries: Sequence[Mapping[str, Any]],
           scored: Sequence[Mapping[str, Any]]) -> Optional[dict[str, Any]]:
     """Compare 1.x verdicts stored in a results file with the new ones."""
     old = {(e.get("scenario_id"), e.get("repeat", 0)): e for e in old_entries
-           if e.get("verdict") not in (None, "error")}
+           if str(e.get("verdict") or "error").lower() != "error"}
     rows = []
     for r in scored:
         e = old.get((r["scenario_id"], r.get("repeat", 0)))
         if e:
-            rows.append({"scenario_id": r["scenario_id"], "old_verdict": e["verdict"],
+            rows.append({"scenario_id": r["scenario_id"], "old_verdict": str(e["verdict"]).lower(),
                          "old_health": e.get("health_score"), "new_verdict": r["verdict"],
                          "new_verdict_range": [r["verdict_low"], r["verdict_high"]],
-                         "new_health": r["health"], "changed": e["verdict"] != r["verdict"]})
+                         "new_health": r["health"], "changed": str(e["verdict"]).lower() != r["verdict"]})
     if not rows:
         return None
     return {"compared": len(rows), "changed": sum(x["changed"] for x in rows),

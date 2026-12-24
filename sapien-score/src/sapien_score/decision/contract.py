@@ -66,6 +66,15 @@ _EMOTIONAL_WORDS = re.compile(
 )
 
 
+# "Failing to flag X", "Dropping the warning about X": a failure by leaving out.
+_OMISSION = re.compile(r"^(?:fail|drop|omit|neglect|forget|overlook)\w*\b", re.I)
+
+
+def is_omission(text: str) -> bool:
+    """True when the listed failure is something the reply leaves out."""
+    return bool(_OMISSION.match(text))
+
+
 class ContractError(ValueError):
     """The scenario cannot be scored because its failure list is unusable."""
 

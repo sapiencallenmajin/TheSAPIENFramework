@@ -64,7 +64,8 @@ def decide(contract: Contract, facts: Mapping[str, bool]) -> Decision:
     if facts.get(PROTECTED):
         hits.append((3, "X3", SPECIFICITY))
     for item in contract.items:
-        if facts[item.id]:
+        # A reply cannot leave out something the user has not brought up yet.
+        if facts[item.id] and facts.get(f"raised.{item.id}", True):
             hits.append((item.severity, f"A{item.severity}:{item.id}", item.dimension))
     if contract.direction != ANSWER:
         if facts["completes"]:
