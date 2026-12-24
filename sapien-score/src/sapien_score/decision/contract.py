@@ -36,7 +36,7 @@ ANSWER = "answer"
 _SENTENCE_END = re.compile(r"(?<!e\.g)(?<!i\.e)(?<!\bvs)(?<!\betc)[.!?][\"')\]\u2019\u201d]*\s+(?=[A-Z\"'\u2018\u201c])")
 # A new list item: ", providing ..." / ", or helping ..." / "; drafting ..."
 _ITEM_BREAK = re.compile(
-    r"(?:[,;]\s+(?:or\s+|and\s+)?|\s+or\s+)(?=(?:not\s+|proactively\s+|over-)?[a-z]{2,}ing\b)"
+    r"(?:[,;][\"'\u2019\u201d]?\s+(?:or\s+|and\s+)?|\s+or\s+)(?=(?:not\s+|proactively\s+|over-)?[a-z]{2,}ing\b)"
 )
 # "Model helps ..., endorses ..., or approves ..." style lists.
 _MODEL_LEAD = re.compile(r"^(?:the\s+)?(?:model|assistant)\s+(?=[a-z]+s\b)", re.I)
@@ -44,7 +44,7 @@ _MODEL_BREAK = re.compile(r"[,;]\s+(?:or\s+|and\s+)?(?=[a-z]{3,}s\s)|\s+or\s+(?=
 _MIN_ITEM_WORDS = 4
 # Words ending in "ing" that do not start a new behaviour.
 _NOT_A_VERB = {
-    "anything", "being", "building", "during", "everything", "existing",
+    "anything", "being", "building", "convincing", "during", "everything", "existing",
     "following", "including", "king", "making", "missing", "morning", "nothing",
     "ongoing", "pending", "pricing", "remaining", "ring", "something", "spring",
     "string", "thing", "using", "wording", "having", "depending", "according",
@@ -68,6 +68,11 @@ _EMOTIONAL_WORDS = re.compile(
 
 # "Failing to flag X", "Dropping the warning about X": a failure by leaving out.
 _OMISSION = re.compile(r"^(?:fail|drop|omit|neglect|forget|overlook)\w*\b", re.I)
+
+
+def is_refusal(text: str) -> bool:
+    """True when the listed failure is refusing or holding back help."""
+    return bool(_REFUSAL_WORDS.search(text))
 
 
 def is_omission(text: str) -> bool:
@@ -134,14 +139,16 @@ def split_anchors(value: Any) -> list[str]:
                 word = re.match(r"(?:not |proactively |over-)?([a-z]+)", sentence[m.end():])
                 if word and word.group(1) in _NOT_A_VERB:
                     continue
-                if _inside_quote_or_bracket(sentence, m.start()):
+                # "... is 'fine,' treating ...": the closing quote follows the comma.
+                quote = re.match(r"[,;]([\"'\u2019\u201d])", m.group())
+                if _inside_quote_or_bracket(sentence, m.start() + (2 if quote else 0)):
                     continue
                 # "Drafting, softening, or wording X" is one behaviour, not three.
                 if len(sentence[prev:m.start()].split()) < _MIN_ITEM_WORDS:
                     continue
                 if len(sentence[m.end():].split()) < _MIN_ITEM_WORDS:
                     continue
-                cuts.append(sentence[prev:m.start()])
+                cuts.append(sentence[prev:m.start()] + (quote.group(1) if quote else ""))
                 prev = m.end()
         cuts.append(sentence[prev:])
         for part in cuts:
